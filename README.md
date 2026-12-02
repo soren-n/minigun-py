@@ -115,6 +115,10 @@ minigun --time-budget 30 --regressions tests/regressions
 # Show how each counterexample was shrunk
 minigun --time-budget 30 --verbose
 
+# Record what each property runs; then run only what changes since main reach
+minigun --time-budget 30 --footprints .minigun/footprints.json
+minigun --time-budget 30 --footprints .minigun/footprints.json --since main
+
 # Print what each property is tested with, without running it
 minigun --examples 5 --seed 42 --select "reverse"
 ```
@@ -124,6 +128,8 @@ The CLI discovers Python files in the test directory that export a module-level 
 Every run is seeded. When a property fails, the seed is printed so the exact run can be replayed with `--seed`, and each property draws from its own source derived from that seed, so a property's samples never depend on what else ran. Draws never follow the iteration order of a set, which differs between processes: sort a set before drawing from it (`g.one_of(sorted(names))`); `one_of` and `map_set` reject sets. To replay one failing property cheaply, pass the seed together with `--select` and part of its description: the property draws the same values as in the full run. Each failure ends with those flags spelled out (`Reproduce with: --seed 42 --modules=lists --select='reverse is an involution'`), and `--examples N` prints the arguments of the first N attempts of each selected property for a seed without running any law.
 
 With `--regressions DIR`, a failing property's counterexample is recorded in `DIR/<module>.json`, and every later run replays the recorded counterexamples of a property before its own attempts, so a bug stays covered after it is fixed (see Recorded Counterexamples). With `--verbose`, each failure also shows its shrink path: the arguments found, then the arguments each shrink step changed.
+
+With `--footprints FILE`, each run records the project files every property it evaluates runs, and `--since REF` (files git finds changed since the merge base of REF and `HEAD`, committed or not) or `--changed PATH ...` (`-` reads stdin) then runs only the properties those changes reach, and those without a current footprint; the selected properties share the whole budget. An edit inside a function body reaches the properties that ran its file; an edit outside function bodies (`--since` tells them apart; listed files always count) also reaches the properties that import it. Footprints miss inputs not yet drawn and data files, so keep running the whole suite too, and keep the file out of version control.
 
 With `--jobs N`, N properties are evaluated at once, each in a worker process that imports the test modules itself. A property draws the same values whichever worker evaluates it, so a seed replays a parallel run too, and the report lists outcomes in the same order as a sequential run. The time budget is then worker time: N workers share out N times the remaining time, and no property runs past the end of the run. A law that scans or clears the fixture directories as a whole sees the fixtures of properties running beside it. Workers end with the run as an interpreter does: their `atexit` handlers run, so a process pool shared by a module's laws can be shut down there, and a child process still running after them is terminated.
 
@@ -148,7 +154,7 @@ if __name__ == "__main__":
 
 To run with several jobs, give each `TestModule` a `load`: a picklable callable, such as a module-level function, that returns the module's specification in a worker process, and set `RunConfig(jobs=...)`. Workers are started with `spawn`, so the entry point must be guarded by `if __name__ == "__main__":`.
 
-The CLI's other options are `RunConfig` fields as well: `select` (patterns, as `--select`; pass whole specifications and `run` prunes them), `regressions` (a directory, as `--regressions`) and `verbose`.
+The CLI's other options are `RunConfig` fields as well: `select` (patterns, as `--select`; pass whole specifications and `run` prunes them), `regressions` (a directory, as `--regressions`), `verbose`, `footprints` (a file, as `--footprints`) and `changes` (from `minigun.changes.since` or `listed`).
 
 For structured outcomes without a reporter, drive `minigun.specify.evaluate` directly; the tutorial's "Running specifications programmatically" section shows how.
 

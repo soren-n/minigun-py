@@ -13,18 +13,24 @@ before each property's own attempts (see ``minigun.regressions``). A run
 keeps a file per test module in a directory, ``check`` one file. The files
 are checked against the specifications before anything runs, and a new
 counterexample is recorded as soon as its property has been reported.
+
+A run can also keep footprints: the project files each property ran
+(see ``minigun.footprint``), written after the run. Given changed files,
+it then evaluates only the properties the changes reach.
 """
 
 from __future__ import annotations
 
 import os
 import secrets
+import sys
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from enum import StrEnum
 from pathlib import Path
 
-from minigun import fixture, parallel, regressions, specify
+from minigun import changes as ch
+from minigun import fixture, footprint, parallel, regressions, specify
 from minigun.budget import TimeBudget, baseline_attempts, plan
 from minigun.parallel import SpecLoader
 from minigun.reporter import (
@@ -103,6 +109,13 @@ class RunConfig:
         each property's own attempts, and the counterexample of a new
         failure is recorded in it. None keeps no regressions.
     :param verbose: Whether to show the shrink path of each counterexample.
+    :param footprints: A footprints file: the project files each property
+        evaluated runs are recorded in it after the run, merged with what
+        it held. None records nothing.
+    :param changes: Run only the properties these changes reach, by the
+        footprints recorded in ``footprints``, which it needs; with
+        ``select``, only the properties both keep. A property without a
+        footprint is always run. None runs every property.
     """
 
     time_budget: float
@@ -112,6 +125,8 @@ class RunConfig:
     select: tuple[str, ...] | None = None
     regressions: Path | None = None
     verbose: bool = False
+    footprints: Path | None = None
+    changes: footprint.Changes | None = None
 
     def __post_init__(self) -> None:
         if self.time_budget <= 0:
@@ -122,6 +137,8 @@ class RunConfig:
             raise ValueError(f"The jobs must be positive, got {self.jobs}")
         if self.select is not None and not self.select:
             raise ValueError("A selection needs at least one pattern")
+        if self.changes is not None and self.footprints is None:
+            raise ValueError("Selecting by changes needs a footprints file")
 
 
 def _seed(seed: int | None) -> int:
@@ -202,6 +219,7 @@ def _evaluate_modules(
     reporter: Reporter,
     allowance_for: specify.AllowanceFor,
     kept: _Regressions | None = None,
+    record: bool = False,
 ) -> bool:
     regressions_of_run = kept or _Regressions(seed)
 
@@ -222,6 +240,7 @@ def _evaluate_modules(
                 prop.desc, example
             ),
             regressions_of_run.recorded_for,
+            record,
         )
         success = success and holds
         reporter.end_module()
@@ -259,6 +278,71 @@ def _select(
         if kept is not None:
             selected.append(TestModule(module.name, kept, module.load))
     return selected
+
+
+def _project_modules(root: Path) -> dict[str, str]:
+    """The file of every imported module under the project root, by
+    module name, relative to the root."""
+    found: dict[str, str] = {}
+    for name, module in list(sys.modules.items()):
+        filename = getattr(module, "__file__", None)
+        if isinstance(filename, str):
+            files = footprint.project_files(root, [filename])
+            if files:
+                found[name] = files[0]
+    return found
+
+
+def _select_changed(
+    modules: list[TestModule],
+    footprints: dict[str, footprint.Footprint],
+    root: Path,
+    changes: footprint.Changes,
+) -> tuple[list[TestModule], footprint.Selection]:
+    """The modules pruned to the properties the changes reach, without
+    modules none of whose properties are reached."""
+    descs = [prop.desc for module in modules for prop in collect(module.spec)]
+    graph: dict[str, set[str]] = {}
+    if changes.module_level:
+        graph = ch.import_graph(
+            root,
+            _project_modules(root),
+            {file for f in footprints.values() for file in f.files},
+        )
+    selection = footprint.affected(
+        footprints,
+        root,
+        changes,
+        descs,
+        lambda file: ch.importers(graph, file),
+    )
+    selected: list[TestModule] = []
+    for module in modules:
+        kept = select(module.spec, lambda prop: prop.desc in selection.selected)
+        if kept is not None:
+            selected.append(TestModule(module.name, kept, module.load))
+    return selected, selection
+
+
+def _save_footprints(
+    path: Path,
+    footprints: dict[str, footprint.Footprint],
+    root: Path,
+    modules: list[TestModule],
+    reporter: Reporter,
+) -> None:
+    recorded = {
+        outcome.desc: (module.name, outcome.files)
+        for module in reporter.modules
+        for outcome in module.outcomes
+    }
+    properties = {
+        module.name: [prop.desc for prop in collect(module.spec)]
+        for module in modules
+    }
+    footprint.save(
+        path, footprint.update(footprints, root, recorded, properties)
+    )
 
 
 def _loaders(modules: list[TestModule]) -> list[SpecLoader]:
@@ -314,7 +398,10 @@ def run(config: RunConfig, modules: list[TestModule]) -> bool:
 
     The modules' specifications are whole: ``config.select`` prunes them,
     and regressions files are checked against every property, selected
-    or not.
+    or not. ``config.changes`` prunes them further, by the footprints in
+    ``config.footprints``, which every evaluated property's footprint is
+    recorded in after the run; footprints are relative to the current
+    directory, the project root.
 
     :return: Whether every module's specification holds.
 
@@ -324,6 +411,8 @@ def run(config: RunConfig, modules: list[TestModule]) -> bool:
     :raises RegressionsError: When a regressions file cannot be read or
         records a property its module does not define; raised before any
         property runs.
+    :raises FootprintsError: When the footprints file cannot be read;
+        raised before any property runs.
     :raises ValueError: When running with several jobs and a module has
         no loader.
     :raises RuntimeError: When a worker process fails.
@@ -339,7 +428,20 @@ def run(config: RunConfig, modules: list[TestModule]) -> bool:
             for module in modules
         ],
     )
+    whole = modules
     modules = _select(modules, config.select)
+    root = Path.cwd()
+    record = config.footprints is not None
+    footprints = (
+        {} if config.footprints is None else footprint.load(config.footprints)
+    )
+    selected: tuple[footprint.Changes, footprint.Selection] | None = None
+    considered = sum(len(collect(module.spec)) for module in modules)
+    if config.changes is not None:
+        modules, selection = _select_changed(
+            modules, footprints, root, config.changes
+        )
+        selected = (config.changes, selection)
     plans = plan(_resolve_modules(modules))
     loaders = _loaders(modules) if config.jobs > 1 else []
     budget = TimeBudget(config.time_budget, plans, config.jobs)
@@ -347,14 +449,19 @@ def run(config: RunConfig, modules: list[TestModule]) -> bool:
         seed, config.time_budget, config.verbose
     )
     reporter.start_run([module.name for module in modules], plans)
+    if selected is not None:
+        reporter.changes(*selected, considered)
     with fixture.scope():
-        if config.jobs == 1:
+        if not modules:
+            success = True
+        elif config.jobs == 1:
             success = _evaluate_modules(
                 seed,
                 modules,
                 reporter,
                 lambda r: budget.allowance(r.prop.desc),
                 kept,
+                record,
             )
         else:
             success = parallel.evaluate(
@@ -369,7 +476,10 @@ def run(config: RunConfig, modules: list[TestModule]) -> bool:
                 config.jobs,
                 kept.recorded_for,
                 lambda outcome: kept.record(outcome, reporter),
+                record,
             )
+    if config.footprints is not None:
+        _save_footprints(config.footprints, footprints, root, whole, reporter)
     reporter.finish()
     return success
 

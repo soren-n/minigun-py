@@ -23,7 +23,8 @@ import types
 from pathlib import Path
 from typing import Any
 
-from minigun import __version__, canonical
+from minigun import __version__, canonical, footprint
+from minigun import changes as ch
 from minigun.orchestrator import OutputMode, RunConfig, TestModule, run
 from minigun.regressions import RegressionsError
 from minigun.reporter import format_arguments
@@ -343,6 +344,9 @@ def run_tests(
     jobs: int = 1,
     regressions: Path | None = None,
     verbose: bool = False,
+    footprints: Path | None = None,
+    changed: list[str] | None = None,
+    since: str | None = None,
 ) -> bool:
     """Discover and run test modules under a time budget.
 
@@ -352,17 +356,49 @@ def run_tests(
     in that many worker processes, each importing the test modules. With
     a ``regressions`` directory, each module's recorded counterexamples
     are replayed first and new ones recorded there; ``verbose`` shows
-    each counterexample's shrink path.
+    each counterexample's shrink path. With a ``footprints`` file, the
+    project files each property runs are recorded there, and with
+    ``changed`` paths or a git reference to diff against (``since``),
+    only the properties those changes reach run; paths and footprints are
+    relative to the current directory.
 
     :return: Whether every selected module's specification holds. Broken
         modules, unknown module names, selected modules without a
         specification, patterns matching no property, unresolvable
         specifications, unreadable regressions files and entries naming
-        properties a module does not define are reported as errors and
-        count as failure.
+        properties a module does not define, unreadable footprints files,
+        changes without a footprints file and changes git cannot find are
+        reported as errors and count as failure.
     """
-    specs = _discover(test_dir, modules, patterns)
+    if changed is not None and since is not None:
+        print(
+            "Error: give changed files or a reference to diff against, not both"
+        )
+        return False
+    if (changed is not None or since is not None) and footprints is None:
+        print(
+            "Error: selecting by changes needs a footprints file (--footprints)"
+        )
+        return False
+    root = Path.cwd()
+    computed: dict[str, set[str]] = {}
+    if since is None:
+        specs = _discover(test_dir, modules, patterns)
+    else:
+        # A function that runs while a module is imported computes its
+        # module-level values, so a change to it reaches that module.
+        with footprint.computing() as computed:
+            specs = _discover(test_dir, modules, patterns)
     if specs is None:
+        return False
+    changes: footprint.Changes | None = None
+    try:
+        if changed is not None:
+            changes = ch.listed(root, changed)
+        elif since is not None:
+            changes = ch.since(root, since, _computes(root, computed))
+    except ch.ChangesError as error:
+        print(f"Error: {error}")
         return False
 
     # The whole specifications are run, pruned by the selection, so that
@@ -375,6 +411,8 @@ def run_tests(
         select=tuple(patterns) if patterns else None,
         regressions=regressions,
         verbose=verbose,
+        footprints=footprints,
+        changes=changes,
     )
     test_modules = [
         TestModule(
@@ -384,9 +422,43 @@ def run_tests(
     ]
     try:
         return run(config, test_modules)
-    except (SpecificationError, RegressionsError) as error:
+    except (
+        SpecificationError,
+        RegressionsError,
+        footprint.FootprintsError,
+    ) as error:
         print(f"Error: {error}")
         return False
+
+
+def _computes(root: Path, computed: dict[str, set[str]]) -> dict[str, set[str]]:
+    """Recorded import-time calls restricted to project files, relative
+    to the project root."""
+    found: dict[str, set[str]] = {}
+    for filename, modules in computed.items():
+        files = footprint.project_files(root, [filename])
+        kept = set(footprint.project_files(root, modules))
+        if files and kept:
+            found.setdefault(files[0], set()).update(kept)
+    return found
+
+
+def _changed(paths: list[str]) -> list[str]:
+    """The paths of ``--changed``, with ``-`` replaced by the paths read
+    from stdin, one per line or separated by NUL characters."""
+    found: list[str] = []
+    for path in paths:
+        if path == "-":
+            text = sys.stdin.read()
+            found.extend(
+                line.strip()
+                for chunk in text.split("\0")
+                for line in chunk.splitlines()
+                if line.strip()
+            )
+        else:
+            found.append(path)
+    return found
 
 
 def _jobs(text: str) -> int:
@@ -440,6 +512,8 @@ Examples:
   minigun -t 30 --jobs auto                # One worker process per CPU
   minigun -t 30 --regressions tests/regressions  # Replay and record failures
   minigun -t 30 --verbose                  # Show each shrink path
+  minigun -t 30 --footprints .minigun/footprints.json --since main
+                                           # Run what changes since main reach
   minigun --examples 5 -k "reverse"        # Show what properties are tested with
   minigun --list-modules                   # List discovered test modules
         """,
@@ -500,6 +574,33 @@ Examples:
         "before each property's own attempts, and record the "
         "counterexample of every new failure there; keep DIR in version "
         "control",
+    )
+    parser.add_argument(
+        "--footprints",
+        "-f",
+        type=Path,
+        metavar="FILE",
+        help="Record the project files each property runs in FILE after "
+        "the run; --changed and --since select properties by it. Keep "
+        "FILE out of version control",
+    )
+    changes = parser.add_mutually_exclusive_group()
+    changes.add_argument(
+        "--changed",
+        nargs="+",
+        action="extend",
+        metavar="PATH",
+        help="Run only the properties changes to these files reach, by "
+        "--footprints, and those without a current footprint; '-' reads "
+        "paths from stdin, one per line; may be repeated",
+    )
+    changes.add_argument(
+        "--since",
+        metavar="REF",
+        help="Run only the properties reached by the files git finds "
+        "changed since the merge base of REF and HEAD (committed, staged, "
+        "unstaged and untracked), by --footprints, and those without a "
+        "current footprint",
     )
     parser.add_argument(
         "--verbose",
@@ -564,6 +665,9 @@ Examples:
                 ("--jobs", args.jobs != 1),
                 ("--regressions", args.regressions is not None),
                 ("--verbose", args.verbose),
+                ("--footprints", args.footprints is not None),
+                ("--changed", args.changed is not None),
+                ("--since", args.since is not None),
             )
             if given
         ]
@@ -605,6 +709,9 @@ Examples:
         jobs=args.jobs,
         regressions=args.regressions,
         verbose=args.verbose,
+        footprints=args.footprints,
+        changed=None if args.changed is None else _changed(args.changed),
+        since=args.since,
     )
     sys.exit(0 if success else 1)
 

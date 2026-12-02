@@ -47,6 +47,7 @@ a generator changed, and the property fails.
 
 from __future__ import annotations
 
+import contextlib
 import dataclasses
 import functools
 import inspect
@@ -54,10 +55,11 @@ import math
 import time
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
+from types import CodeType
 from typing import Any, TypeGuard, assert_never, get_type_hints
 
 from minigun import arbitrary as a
-from minigun import canonical
+from minigun import canonical, footprint
 from minigun import cardinality as c
 from minigun import generate as g
 from minigun import search as s
@@ -453,6 +455,9 @@ class Outcome:
     :param stale: Recorded draws that no longer draw the arguments they
         drew when recorded, so a generator changed; they are not replayed
         and the property does not hold.
+    :param files: The file names of the Python functions that ran while
+        the property was evaluated, when recorded (``minigun.footprint``);
+        empty otherwise.
     """
 
     desc: str
@@ -467,6 +472,7 @@ class Outcome:
     coverage: dict[str, float] = field(default_factory=dict)
     replayed: int = 0
     stale: tuple[Recorded, ...] = ()
+    files: frozenset[str] = frozenset()
 
     @property
     def evaluations(self) -> int:
@@ -661,6 +667,7 @@ def evaluate_property(
     allowance: Allowance,
     on_found: Callable[[s.CounterExample], None] | None = None,
     recorded: Sequence[Recorded] = (),
+    record: bool = False,
 ) -> Outcome:
     """Evaluate one property of a run.
 
@@ -674,27 +681,39 @@ def evaluate_property(
         and replayed in order before the property's own attempts. One that
         no longer draws its recorded arguments is stale: it is not
         replayed, and the property does not hold.
+    :param record: Whether to record the files of the Python functions
+        that run while the property is evaluated, in ``Outcome.files``.
     """
     prop = resolved.prop
     started = time.perf_counter()
-    replays: list[s.Replay] = []
-    stale: list[Recorded] = []
-    for entry in recorded:
-        replay = redraw(resolved, entry.seed, entry.attempt)
-        if drawn_text(replay.dissection) == entry.drawn:
-            replays.append(replay)
-        else:
-            stale.append(entry)
-    search = s.find_counter_example(
-        property_rng(seed, prop.desc),
-        prop.law,
-        resolved.generators,
-        allowance.max_attempts,
-        allowance.deadline,
-        allowance.shrink_deadline,
-        None if negated else on_found,
-        replays,
-    )
+    files: set[str] = set()
+    with (
+        footprint.recording()
+        if record
+        else contextlib.nullcontext(files) as files
+    ):
+        replays: list[s.Replay] = []
+        stale: list[Recorded] = []
+        for entry in recorded:
+            replay = redraw(resolved, entry.seed, entry.attempt)
+            if drawn_text(replay.dissection) == entry.drawn:
+                replays.append(replay)
+            else:
+                stale.append(entry)
+        search = s.find_counter_example(
+            property_rng(seed, prop.desc),
+            prop.law,
+            resolved.generators,
+            allowance.max_attempts,
+            allowance.deadline,
+            allowance.shrink_deadline,
+            None if negated else on_found,
+            replays,
+        )
+    if record:
+        # The law's own frame may never start while recording, when the
+        # search evaluates it through a frame that started earlier.
+        files = set(files) | _law_files(prop.law)
     duration = time.perf_counter() - started
     holds, error = _judge(resolved, search, negated)
     if stale:
@@ -715,7 +734,13 @@ def evaluate_property(
         search.coverage,
         search.replayed,
         tuple(stale),
+        frozenset(files),
     )
+
+
+def _law_files(law: Callable[..., Any]) -> set[str]:
+    code = getattr(inspect.unwrap(law), "__code__", None)
+    return {code.co_filename} if isinstance(code, CodeType) else set()
 
 
 def _stale_error(desc: str, stale: list[Recorded]) -> str:
@@ -738,6 +763,7 @@ def evaluate(
     on_outcome: OnOutcome,
     on_found: OnFound | None = None,
     recorded_for: RecordedFor | None = None,
+    record: bool = False,
 ) -> bool:
     """Evaluate a specification, reporting every property's outcome.
 
@@ -756,6 +782,8 @@ def evaluate(
         counterexample is what the property expects.
     :param recorded_for: The recorded draws each property replays before
         its own attempts; none when omitted.
+    :param record: Whether to record the files each property runs, in its
+        outcome's ``files``.
 
     :return: Whether the specification holds.
 
@@ -776,6 +804,7 @@ def evaluate(
             allowance_for(resolved),
             None if on_found is None else functools.partial(on_found, prop),
             () if recorded_for is None else recorded_for(prop),
+            record,
         )
         held[prop.desc] = outcome.holds
         on_outcome(outcome)

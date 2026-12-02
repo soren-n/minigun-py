@@ -12,6 +12,7 @@ from typing import Any
 
 import minigun.budget as b
 import minigun.cardinality as c
+import minigun.footprint as fp
 import minigun.generate as g
 import minigun.reporter as r
 import minigun.search as s
@@ -605,7 +606,71 @@ def _recorded(seed: int) -> bool:
     )
 
 
+_DESCS = ["p", "q", "r", "s"]
+
+
+@context(
+    g.subset_of({"a.py", "b.txt", "c/d.py"}),
+    g.subset_of(set(_DESCS)),
+    g.subset_of(set(_DESCS)),
+    g.subset_of(set(_DESCS)),
+    g.subset_of({"a.py", "b.txt", "c/d.py"}),
+    g.int_range(0, 3),
+)
+@prop("the changes line counts what changes reach and why, verdict last")
+def _changes_line(
+    files: set[str],
+    reached: set[str],
+    unrecorded: set[str],
+    stale: set[str],
+    unattributed: set[str],
+    extra: int,
+) -> bool:
+    unrecorded &= reached
+    stale = (stale & reached) - unrecorded
+    unattributed &= files
+    changes = fp.Changes(frozenset(files), frozenset(), "since main")
+    selection = fp.Selection(
+        frozenset(reached),
+        frozenset(unrecorded),
+        frozenset(stale),
+        tuple(sorted(unattributed)),
+    )
+    considered = len(reached) + extra
+    text = r.describe_changes(changes, selection, considered)
+    lines = text.splitlines()
+    count = len(files)
+    nouns = "changed file" if count == 1 else "changed files"
+    verb = "reaches" if count == 1 else "reach"
+    head = f"Changes since main: {count} {nouns} {verb} "
+    if reached:
+        noun = "property" if considered == 1 else "properties"
+        head += f"{len(reached)} of {considered} {noun}"
+    else:
+        head += "no property"
+    buffer = io.StringIO()
+    with contextlib.redirect_stdout(buffer):
+        reporter = r.QuietReporter(0, 1.0)
+        reporter.start_run([], [])
+        reporter.changes(changes, selection, considered)
+        reporter.finish()
+    quiet = buffer.getvalue().splitlines()
+    return (
+        lines[0].startswith(head)
+        and ("without a footprint" in lines[0]) == bool(unrecorded)
+        and ("changed since recorded" in lines[0]) == bool(stale)
+        and len(lines) == (2 if unattributed else 1)
+        and (
+            not unattributed
+            or lines[1]
+            == "No property depends on: " + ", ".join(sorted(unattributed))
+        )
+        and quiet == [*lines, "Tests: PASS"]
+    )
+
+
 spec = conj(
+    _changes_line,
     _quiet,
     _json,
     _plain,

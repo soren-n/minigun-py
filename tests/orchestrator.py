@@ -5,7 +5,11 @@ import io
 import json
 import re
 import time
+from pathlib import Path
+from typing import Any
 
+import minigun.fixture as f
+import minigun.footprint as fp
 import minigun.generate as g
 import minigun.orchestrator as o
 from minigun import check
@@ -313,7 +317,65 @@ def _select(seed: int) -> bool:
     )
 
 
+def _changes_ran(
+    modules: list[o.TestModule], footprints: Path, **config: Any
+) -> tuple[bool, list[str]]:
+    buffer = io.StringIO()
+    with contextlib.redirect_stdout(buffer):
+        success = o.run(
+            o.RunConfig(
+                0.2, output=o.OutputMode.JSON, footprints=footprints, **config
+            ),
+            modules,
+        )
+    data = json.loads(buffer.getvalue())
+    return success, [
+        test["name"] for module in data["modules"] for test in module["tests"]
+    ]
+
+
+@prop("a run selects by changes and patterns together, and keeps footprints")
+def _changes(seed: int) -> bool:
+    nothing = fp.Changes(frozenset({"README.md"}), frozenset(), "test")
+    here = fp.Changes(frozenset({"tests/orchestrator.py"}), frozenset(), "test")
+    try:
+        o.RunConfig(1.0, changes=nothing)
+    except ValueError:
+        pass
+    else:
+        return False
+    footprints = f.temporary_path() / "footprints.json"
+    modules = [
+        o.TestModule(
+            "a", conj(_threshold("alpha", 10**9), _threshold("gone", 10**9))
+        ),
+        o.TestModule("b", _threshold("beta", 10**9)),
+    ]
+    recorded, _ = _changes_ran(modules, footprints, seed=seed)
+    held = fp.load(footprints)
+    untouched, none = _changes_ran(
+        modules, footprints, seed=seed, changes=nothing
+    )
+    both, alpha = _changes_ran(
+        modules, footprints, seed=seed, changes=here, select=("alpha",)
+    )
+    # A property its module no longer defines loses its footprint.
+    modules[0] = o.TestModule("a", _threshold("alpha", 10**9))
+    _changes_ran(modules, footprints, seed=seed, select=("alpha",))
+    return (
+        recorded
+        and set(held) == {"alpha", "gone", "beta"}
+        and "tests/orchestrator.py" in held["alpha"].files
+        and untouched
+        and none == []
+        and both
+        and alpha == ["alpha"]
+        and set(fp.load(footprints)) == {"alpha", "beta"}
+    )
+
+
 spec = conj(
+    _changes,
     _holds_budget,
     _shrink_budget,
     _succeeds,

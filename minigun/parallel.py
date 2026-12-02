@@ -153,6 +153,7 @@ class _Task:
     deadline: float | None
     shrink_deadline: float | None
     recorded: tuple[Recorded, ...]
+    record: bool = False
 
 
 @dataclass(frozen=True)
@@ -236,6 +237,7 @@ def _evaluate(task: _Task) -> _Done:
         allowance,
         _found,
         task.recorded,
+        task.record,
     )
     if outcome.counter_example is not None:
         outcome = dataclasses.replace(
@@ -269,6 +271,7 @@ def evaluate(
     jobs: int,
     recorded_for: RecordedFor | None = None,
     on_reported: Callable[[Outcome], None] | None = None,
+    record: bool = False,
 ) -> bool:
     """Evaluate the specifications of a run's modules in worker processes.
 
@@ -288,6 +291,8 @@ def evaluate(
         its own attempts; none when omitted.
     :param on_reported: Invoked with each outcome after the reporter has
         seen it.
+    :param record: Whether to record the files each property runs, in its
+        outcome's ``files``.
 
     :return: Whether every module's specification holds.
 
@@ -384,6 +389,7 @@ def evaluate(
                     _to_wall(allowance.deadline),
                     _to_wall(allowance.shrink_deadline),
                     tuple(recorded),
+                    record,
                 )
                 running[pool.submit(_evaluate, task)] = entry.prop.desc
             _report()

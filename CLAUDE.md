@@ -36,6 +36,12 @@ uv run minigun --time-budget 30 --verbose
 # Print the first arguments of matching properties, running no law
 uv run minigun --examples 5 --seed 42 --select "shrinks to"
 
+# Record what each property runs, then run only what changes reach
+uv run minigun --time-budget 30 --footprints /tmp/footprints.json
+uv run minigun --time-budget 30 --footprints /tmp/footprints.json --since main
+uv run minigun --time-budget 30 --footprints /tmp/footprints.json \
+    --changed minigun/stateful.py
+
 # List available test modules
 uv run minigun --list-modules
 
@@ -186,7 +192,10 @@ Minigun is a property-based testing library organized in layers:
   check. A recorded draw whose `drawn_text` no longer matches `drawn`
   is stale: not replayed, listed in `Outcome.stale`, and the property
   fails. `first_arguments(resolved, seed, n)` gives the arguments of a
-  run's first n kept draws (`--examples`).
+  run's first n kept draws (`--examples`). With `record=True`
+  (`evaluate_property` and `evaluate`), `Outcome.files` holds the files
+  the evaluation ran (`footprint.recording()`) and the law's own file;
+  recording changes nothing drawn or found.
   Knows nothing about reporters or printing.
 - `search.py` - Counterexample search: one law evaluation per candidate,
   attempts drawn in sequence from the property's source, discards
@@ -227,7 +236,9 @@ Minigun is a property-based testing library organized in layers:
   (stderr in quiet and JSON modes). With `verbose`, every reporter shows
   each counterexample's shrink path (`describe_path`: only the arguments
   each step changed; JSON lists every step); the `recorded` hook says
-  where a run recorded a new counterexample. Quiet, rich and JSON show
+  where a run recorded a new counterexample; the `changes` hook gets a
+  selection by changes (`describe_changes`: quiet and rich print it,
+  JSON adds `config.changes`). Quiet, rich and JSON show
   each failure's `reproduce_flags` (`--seed`, `--modules=`,
   `--select=`). Also the stdout encoding guard and counterexample
   formatting.
@@ -252,6 +263,29 @@ Minigun is a property-based testing library organized in layers:
   first rejected postcondition; system exceptions propagate. Programs
   are equal by command names and arguments. The model must never be
   changed in place.
+- `footprint.py` - Footprints: `recording()` (a `sys.monitoring` tool per
+  recording, PY_START and PY_RESUME returning DISABLE, `restart_events`
+  first) gives the files code ran in; `computing()` maps each function
+  run while modules are imported to the modules being imported (every
+  call, nearest `<module>` frame, not `__main__`). Records file (format
+  tag, version 1, strict `load` raising `FootprintsError`, whole-file
+  `save`), keyed by description: module, files relative to the project
+  root (`project_files`: under the root, not the interpreter's prefixes,
+  `.venv` or `.minigun`) and a `digest` of their contents. `update`
+  merges a still-current footprint with a new recording and drops
+  properties a loaded module no longer defines. `Changes` (files,
+  `module_level`, `computes`) and `affected`: a property runs when it
+  has no footprint, its digest changed, or its files meet a change's
+  `reach` (the file; its importers when module-level; computed modules
+  and their importers).
+- `changes.py` - Where changes come from: `listed` (every file counts as
+  module-level) and `since` (git: merge base of REF and HEAD against the
+  working tree, untracked included, `--no-renames`, paths resolved from
+  the top level; `ChangesError` for git missing, no repository, unknown
+  ref). `module_level_changed` compares ast dumps with function bodies
+  and docstrings removed. `import_graph` reads every import statement
+  of project files, resolved by the imported modules' names (parent
+  packages included), and `importers` is its reverse closure.
 - `fixture.py` - Filesystem fixtures under `.minigun`; temporary paths are
   removed by the enclosing `scope()`, so nested runs clean only their own.
 
@@ -264,6 +298,12 @@ Minigun is a property-based testing library organized in layers:
   (unmatched patterns raise), after `RunConfig.regressions` files
   (`<dir>/<module>.json`) are checked against every property. A new
   counterexample is recorded right after its outcome is reported.
+  `RunConfig.footprints` records every evaluated property's
+  `Outcome.files` (`evaluate_property(record=True)`, also in workers)
+  into the footprints file after the run, relative to the cwd;
+  `RunConfig.changes` (needs `footprints`) prunes the modules further by
+  `footprint.affected`, the import graph built from `sys.modules`. An
+  empty selection runs nothing and passes; reporters get `changes`.
 - `parallel.py` - Parallel evaluation in a `spawn` process pool. Workers
   rebuild the specs from the loaders and evaluate whole properties;
   outcomes are reported in sequential order (the head property live).
@@ -287,7 +327,10 @@ Minigun is a property-based testing library organized in layers:
   `load_test_module`; `--regressions`/`-r DIR` keeps regressions files;
   `--verbose` shows shrink paths; `--examples`/`-e N` prints each
   selected property's first arguments for a seed without running laws
-  (rejects run-only flags). Whole specs are passed to `run` with the
+  (rejects run-only flags). `--footprints`/`-f FILE`, and
+  `--changed PATH...` (`-` reads stdin) or `--since REF`, exclusive and
+  needing `--footprints`; with `--since`, test modules are imported under
+  `footprint.computing()`. Whole specs are passed to `run` with the
   selection patterns.
 
 ## Key Patterns
@@ -350,7 +393,10 @@ no property, missing test directories, duplicate property descriptions (within a
 a run), missing generators and invalid arguments are hard errors
 (`SpecificationError`, `ValueError`, `TypeError`), as are malformed
 regressions files and entries naming a property the module does not
-define (`RegressionsError`, before anything runs). A regressions
+define (`RegressionsError`, before anything runs), as are malformed
+footprints files (`FootprintsError`), selecting by changes without
+`--footprints`, and git failing to find changes (`ChangesError`).
+Changes that reach no property pass, saying so. A regressions
 entry whose attempt no longer draws its recorded arguments (a changed
 generator) fails its property. A property most of whose attempts are
 discarded fails loudly. `--examples` rejects the flags of a run. Unreachable match arms use
@@ -362,7 +408,9 @@ laws) and `examples` (the tutorial examples under `docs/examples/`,
 which the tutorial includes with `literalinclude`). `tests/_support.py`
 models generators as programs and interprets them, so universal
 properties quantify over all generators; a new generator belongs in that
-model, or a shrink leaving its domain goes unnoticed. A law that scans or
+model, or a shrink leaving its domain goes unnoticed. A law that needs a
+git repository builds one under a temporary path with `_support.git`,
+which leaves the user's git configuration out. A law that scans or
 clears the fixture directories runs under `isolated_fixtures()`, since
 properties may run beside it in other worker processes.
 

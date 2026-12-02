@@ -36,10 +36,12 @@ from typing import Any
 
 from rich import box
 from rich.console import Console
+from rich.markup import escape
 from rich.panel import Panel
 from rich.table import Table
 
 from minigun.budget import PropertyPlan
+from minigun.footprint import Changes, Selection
 from minigun.parallel import exception_name
 from minigun.search import CounterExample
 from minigun.specify import Outcome
@@ -50,6 +52,7 @@ __all__ = [
     "describe_failure",
     "describe_found",
     "reproduce_flags",
+    "describe_changes",
     "describe_path",
     "format_distribution",
     "ModuleResult",
@@ -148,6 +151,45 @@ def reproduce_flags(seed: int, module: str, desc: str) -> str:
         f"--seed {seed} --modules={shlex.quote(module)} "
         f"--select={shlex.quote(desc)}"
     )
+
+
+def _plural(count: int, noun: str, nouns: str) -> str:
+    return f"{count} {noun if count == 1 else nouns}"
+
+
+def describe_changes(
+    changes: Changes, selection: Selection, considered: int
+) -> str:
+    """What a run selected by changed files: how many properties the
+    changes reach of those the run considered, why the ones without a
+    current footprint run, and the changed files no property depends on."""
+    files = _plural(len(changes.files), "changed file", "changed files")
+    count = len(selection.selected)
+    verb = "reaches" if len(changes.files) == 1 else "reach"
+    if count:
+        reach = (
+            f"{verb} {count} of {_plural(considered, 'property', 'properties')}"
+        )
+    else:
+        reach = f"{verb} no property"
+    reasons = [
+        f"{len(selection.unrecorded)} without a footprint"
+        if selection.unrecorded
+        else "",
+        f"{len(selection.stale)} whose files changed since recorded"
+        if selection.stale
+        else "",
+    ]
+    reasons = [reason for reason in reasons if reason]
+    lines = [
+        f"Changes {changes.source}: {files} {reach}"
+        + (f" ({', '.join(reasons)})" if reasons else "")
+    ]
+    if selection.unattributed:
+        lines.append(
+            "No property depends on: " + ", ".join(selection.unattributed)
+        )
+    return "\n".join(lines)
 
 
 def describe_found(desc: str, example: CounterExample) -> str:
@@ -275,6 +317,8 @@ class Reporter:
         self.time_budget = time_budget
         self.verbose = verbose
         self.recorded_in: dict[str, str] = {}
+        self.selected_by: str | None = None
+        self.selected: dict[str, Any] | None = None
         self.modules: list[ModuleResult] = []
         self.plans: dict[str, PropertyPlan] = {}
         self._current: ModuleResult | None = None
@@ -344,6 +388,23 @@ class Reporter:
         """The run begins with the given modules and property plans."""
         self._started = time.perf_counter()
         self.plans = {plan.desc: plan for plan in plans}
+
+    def changes(
+        self, changes: Changes, selection: Selection, considered: int
+    ) -> None:
+        """The run evaluates only the properties changed files reach;
+        called after ``start_run``."""
+        self.selected_by = describe_changes(changes, selection, considered)
+        self.selected = {
+            "source": changes.source,
+            "files": sorted(changes.files),
+            "module_level": sorted(changes.module_level),
+            "considered": considered,
+            "selected": len(selection.selected),
+            "unrecorded": len(selection.unrecorded),
+            "stale": len(selection.stale),
+            "unattributed": list(selection.unattributed),
+        }
 
     def start_module(self, name: str) -> None:
         """Evaluation of a module's specification begins."""
@@ -439,6 +500,8 @@ class QuietReporter(Reporter):
         _announce(self._current_module().name, desc, example, self.seed)
 
     def finish(self) -> None:
+        if self.selected_by is not None:
+            print(self.selected_by)
         print(f"Tests: {'PASS' if self.overall_success else 'FAIL'}")
         if self.overall_success:
             return
@@ -499,6 +562,15 @@ class RichReporter(Reporter):
             )
         self.console.print()
         self.console.print(table)
+
+    def changes(
+        self, changes: Changes, selection: Selection, considered: int
+    ) -> None:
+        super().changes(changes, selection, considered)
+        self.console.print(
+            f"[bold magenta]{escape(self.selected_by or '')}[/bold magenta]",
+            highlight=False,
+        )
 
     def start_module(self, name: str) -> None:
         super().start_module(name)
@@ -736,6 +808,7 @@ class JSONReporter(Reporter):
                 "time_budget": self.time_budget,
                 "seed": self.seed,
                 "modules": self._module_names,
+                "changes": self.selected,
             },
             "summary": {
                 "total_tests": self.total_tests,

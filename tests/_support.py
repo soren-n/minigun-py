@@ -10,9 +10,11 @@ shrink through the ordinary combinators.
 import contextlib
 import datetime
 import math
+import os
 import secrets
 import shutil
 import string
+import subprocess
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
@@ -993,6 +995,34 @@ def greedy_leaf[T](dissection: s.Dissection[T]) -> T:
 ###############################################################################
 # Fixtures
 ###############################################################################
+def git(repo: Path, *arguments: str) -> None:
+    """Run git in a repository, leaving the user's own configuration out."""
+    settings = f.temporary_path() / "gitconfig"
+    settings.write_text("")
+    environment = {
+        **os.environ,
+        "GIT_CONFIG_GLOBAL": str(settings),
+        "GIT_CONFIG_NOSYSTEM": "1",
+    }
+    subprocess.run(
+        [
+            "git",
+            "-C",
+            str(repo),
+            "-c",
+            "user.name=minigun",
+            "-c",
+            "user.email=minigun@example.invalid",
+            "-c",
+            "commit.gpgsign=false",
+            *arguments,
+        ],
+        check=True,
+        capture_output=True,
+        env=environment,
+    )
+
+
 @contextlib.contextmanager
 def isolated_fixtures() -> Iterator[Path]:
     """Point the fixtures at a fresh root of their own, removed with

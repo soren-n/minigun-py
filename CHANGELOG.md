@@ -5,6 +5,27 @@ a release renames that heading to the version and date.
 
 ## Unreleased
 
+### Features
+
+- Running only what changes reach. `--footprints FILE` records, for
+  every property a run evaluates, the project files whose functions ran
+  while it was evaluated (`minigun.footprint`, using `sys.monitoring`;
+  the overhead measured about 0.03 ms per property). `--since REF` runs
+  only the properties reached by the files git finds changed since the
+  merge base of REF and `HEAD` (committed, staged, unstaged, untracked),
+  and `--changed PATH ...` (`-` reads stdin) by listed files
+  (`minigun.changes`). An edit inside a function body reaches the
+  properties that ran its file; an edit outside function bodies, which
+  `--since` tells apart by comparing with the merge base and listed
+  files always count as, also reaches the properties importing the
+  file; a function run while a module is imported reaches that module
+  too. A property without a footprint, or whose recorded files changed
+  since recording, always runs. The run reports how many properties the
+  changes reach and the changed files no property depends on;
+  `RunConfig.footprints` and `RunConfig.changes`, `Outcome.files`, and
+  the reporters' `changes` hook carry it; JSON output adds
+  `config.changes`.
+
 ### Fixes
 
 - The self-test of a stack that drops pushes no longer fails for some

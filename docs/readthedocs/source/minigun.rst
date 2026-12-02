@@ -64,6 +64,18 @@ minigun.regressions module
 .. automodule:: minigun.regressions
    :members:
 
+minigun.footprint module
+========================
+
+.. automodule:: minigun.footprint
+   :members:
+
+minigun.changes module
+======================
+
+.. automodule:: minigun.changes
+   :members:
+
 minigun.reporter module
 =======================
 

@@ -17,6 +17,7 @@ import minigun.specify as sp
 from minigun import assume, canonical, check
 from minigun.orchestrator import OutputMode
 from minigun.specify import conj, context, prop, resolve_all
+from tests._support import git
 
 _SOURCES: dict[str, str] = {
     "valid": (
@@ -689,6 +690,252 @@ def _examples_flags(flags: list[str]) -> bool:
     )
 
 
+###############################################################################
+# Selection by changes
+###############################################################################
+
+_CHANGED_MODULES = {
+    "_ha.py": "def value():\n    return 1\n",
+    "_hb.py": "def value():\n    return 2\n",
+    "ma.py": (
+        "from minigun.specify import prop, conj\n"
+        "from ._ha import value\n"
+        "@prop('a holds')\n"
+        "def _p(x: int) -> bool:\n"
+        "    return value() == 1\n"
+        "spec = conj(_p)\n"
+    ),
+    "mb.py": (
+        "from minigun.specify import prop, conj\n"
+        "from ._hb import value\n"
+        "@prop('b holds')\n"
+        "def _p(x: int) -> bool:\n"
+        "    return value() == 2\n"
+        "spec = conj(_p)\n"
+    ),
+}
+
+
+def _changes_run(
+    tests: Path, footprints: Path, jobs: int = 1, **flags: Any
+) -> tuple[bool, dict[str, Any]]:
+    buffer = io.StringIO()
+    with _captured(buffer):
+        success = cli.run_tests(
+            0.3,
+            test_dir=tests,
+            output=OutputMode.JSON,
+            jobs=jobs,
+            footprints=footprints,
+            **flags,
+        )
+    text = buffer.getvalue()
+    return success, json.loads(text[text.index("{") :]) if "{" in text else {}
+
+
+def _ran(report: dict[str, Any]) -> set[str]:
+    return {
+        test["name"] for module in report["modules"] for test in module["tests"]
+    }
+
+
+@context(g.one_of([1, 2]))
+@prop(
+    "a run records footprints and runs only what changed files reach",
+    attempts=2,
+)
+def _changed(jobs: int) -> bool:
+    project = f.temporary_path().resolve()
+    tests = project / "tests"
+    tests.mkdir()
+    for name, source in _CHANGED_MODULES.items():
+        (tests / name).write_text(source)
+    footprints = project / "footprints.json"
+    with contextlib.chdir(project):
+        recorded, _ = _changes_run(tests, footprints, jobs)
+        held = {
+            entry["property"]: entry["files"]
+            for entry in json.loads(footprints.read_text())["footprints"]
+        }
+        reached, report = _changes_run(
+            tests, footprints, changed=["tests/_ha.py", "README.md"]
+        )
+        none, nothing = _changes_run(tests, footprints, changed=["notes.txt"])
+    return (
+        recorded
+        and "tests/_ha.py" in held["a holds"]
+        and "tests/_ha.py" not in held["b holds"]
+        and reached
+        and _ran(report) == {"a holds"}
+        and report["config"]["changes"]["selected"] == 1
+        and report["config"]["changes"]["unattributed"] == ["README.md"]
+        and none
+        and _ran(nothing) == set()
+        and nothing["config"]["changes"]["selected"] == 0
+    )
+
+
+def _user(index: int, helpers: set[int], reads: bool) -> str:
+    imports = "".join(f"from . import _h{i}\n" for i in sorted(helpers))
+    calls = " + ".join(f"_h{i}.value()" for i in sorted(helpers)) or "0"
+    if reads:
+        imports += "from . import _c\n"
+        calls += " + _c.LIMIT"
+    return (
+        "from minigun.specify import prop\n"
+        f"{imports}"
+        f"@prop('m{index} holds')\n"
+        "def _p(x: int) -> bool:\n"
+        f"    return {calls} >= 0\n"
+        "spec = _p\n"
+    )
+
+
+@context(
+    g.bounded_lists(3, 3, g.subset_of({0, 1, 2})),
+    g.bounded_lists(3, 3, g.bools()),
+    g.int_range(0, 3),
+    g.one_of([1, 2]),
+    g.bools(),
+)
+@prop(
+    "an edit runs exactly the properties that ran or read what it changed",
+    attempts=4,
+)
+def _reached(
+    calls: list[set[int]],
+    reads: list[bool],
+    edited: int,
+    jobs: int,
+    listed: bool,
+) -> bool:
+    project = f.temporary_path().resolve()
+    tests = project / "tests"
+    tests.mkdir()
+    for i in range(3):
+        (tests / f"_h{i}.py").write_text(f"def value():\n    return {i}\n")
+    # A module of constants: no function of it ever runs.
+    (tests / "_c.py").write_text("LIMIT = 1\n")
+    for j in range(3):
+        (tests / f"m{j}.py").write_text(_user(j, calls[j], reads[j]))
+    (project / ".gitignore").write_text("__pycache__/\n")
+    git(project, "init", "-q")
+    git(project, "add", ".")
+    git(project, "commit", "-q", "-m", "base")
+    footprints = f.temporary_path().resolve() / "footprints.json"
+    with contextlib.chdir(project):
+        recorded, _ = _changes_run(tests, footprints, jobs)
+        before = json.loads(footprints.read_text())["footprints"]
+        if edited < 3:
+            changed = f"tests/_h{edited}.py"
+            (project / changed).write_text(
+                f"def value():\n    return {edited} + 1\n"
+            )
+            expected = {f"m{j} holds" for j in range(3) if edited in calls[j]}
+        else:
+            changed = "tests/_c.py"
+            (project / changed).write_text("LIMIT = 2\n")
+            expected = {f"m{j} holds" for j in range(3) if reads[j]}
+        flags: dict[str, Any] = (
+            {"changed": [changed]} if listed else {"since": "HEAD"}
+        )
+        # The first run after the edit finds the footprints of what ran
+        # the edited file outdated; the second, recorded again, reaches
+        # them through the change itself.
+        first_ok, first = _changes_run(tests, footprints, **flags)
+        second_ok, second = _changes_run(tests, footprints, **flags)
+        after = json.loads(footprints.read_text())["footprints"]
+    held = {entry["property"]: set(entry["files"]) for entry in before}
+    untouched = [
+        entry for entry in before if entry["property"] not in expected
+    ] == [entry for entry in after if entry["property"] not in expected]
+    return (
+        recorded
+        and all(
+            held[f"m{j} holds"]
+            == {f"tests/m{j}.py"} | {f"tests/_h{i}.py" for i in calls[j]}
+            for j in range(3)
+        )
+        and first_ok
+        and second_ok
+        and _ran(first) == expected
+        and _ran(second) == expected
+        and untouched
+    )
+
+
+@prop("a property selected by changes finds its full-run counterexample")
+def _changed_counterexample(seed: int) -> bool:
+    project = f.temporary_path().resolve()
+    tests = project / "tests"
+    tests.mkdir()
+    (tests / "_h.py").write_text("def value():\n    return 50\n")
+    (tests / "m.py").write_text(
+        "from minigun.specify import prop\n"
+        "from ._h import value\n"
+        "@prop('stays under the helper')\n"
+        "def _p(x: int) -> bool:\n"
+        "    return x < value()\n"
+        "spec = _p\n"
+    )
+    footprints = project / "footprints.json"
+    with contextlib.chdir(project):
+        full_ok, full = _changes_run(tests, footprints, seed=seed)
+        reached_ok, reached = _changes_run(
+            tests, footprints, seed=seed, changed=["tests/_h.py"]
+        )
+
+    def _example(report: dict[str, Any]) -> Any:
+        return _tests(report)["stays under the helper"]["counter_example"]
+
+    return (
+        not full_ok
+        and not reached_ok
+        and _example(full) is not None
+        and _example(reached) == _example(full)
+    )
+
+
+@context(
+    g.bounded_lists(0, 3, g.one_of(["a.py", "b c.py", "d/e.py"])),
+    g.bounded_lists(0, 4, g.one_of(["x.py", "y z.py", "w/v.py", "", "  "])),
+    g.one_of(["\n", "\0", "\r\n"]),
+    g.int_range(0, 3),
+)
+@prop("--changed - reads paths from stdin, one per line or NUL separated")
+def _changed_stdin(
+    given: list[str], piped: list[str], separator: str, at: int
+) -> bool:
+    at = min(at, len(given))
+    saved = sys.stdin
+    sys.stdin = io.StringIO(separator.join(piped) + separator)
+    try:
+        paths = cli._changed([*given[:at], "-", *given[at:]])
+    finally:
+        sys.stdin = saved
+    expected = [p.strip() for p in piped if p.strip()]
+    return paths == [*given[:at], *expected, *given[at:]]
+
+
+@prop("selecting by changes needs footprints and takes one source")
+def _changed_errors(seed: int) -> bool:
+    tests = _write(["valid"])
+    outcomes = []
+    for flags in (
+        {"changed": ["a.py"]},
+        {"since": "HEAD"},
+        {"changed": ["a.py"], "since": "HEAD", "footprints": tests / "f"},
+    ):
+        buffer = io.StringIO()
+        with _captured(buffer):
+            success = cli.run_tests(
+                0.2, test_dir=tests, output=OutputMode.QUIET, **flags
+            )
+        outcomes.append(not success and "Error:" in buffer.getvalue())
+    code, text = _main(["--examples", "1", "--changed", "a.py"])
+    return all(outcomes) and code == 1 and "--changed" in text
+
+
 spec = conj(
     _reproduce,
     _examples,
@@ -715,6 +962,11 @@ spec = conj(
     _load,
     _parallel,
     _regressions,
+    _changed,
+    _changed_errors,
+    _reached,
+    _changed_counterexample,
+    _changed_stdin,
 )
 
 
