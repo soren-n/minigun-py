@@ -34,43 +34,25 @@ repos:
       - id: no-commit-to-branch
         args: ['--branch', 'main', '--branch', 'master']
 
-  # Ruff - extremely fast Python linter and formatter
-  - repo: https://github.com/astral-sh/ruff-pre-commit
-    rev: v0.17.6
-    hooks:
-      - id: ruff-check
-        args: [--fix, --exit-non-zero-on-fix]
-      - id: ruff-format
-
-  # Local project-specific hooks
+  # Local project-specific hooks. They run the tools locked in uv.lock,
+  # so the versions are never pinned twice.
   - repo: local
     hooks:
-      # Individual quality checks for better granularity and speed
-
-      # Format check (pre-commit stage - dry run)
-      - id: format-check
-        name: Format Check (Ruff)
-        entry: uv run ruff format --check --diff
+      # Lint, fixing what ruff can (pre-commit stage); import sorting is
+      # one of the selected rules. A fix fails the hook so it is reviewed.
+      - id: lint
+        name: Lint (Ruff)
+        entry: uv run ruff check --fix --exit-non-zero-on-fix
         language: system
         types: [python]
         stages: [pre-commit]
         args: [minigun, tests, scripts, docs/examples]
         pass_filenames: false
 
-      # Import sorting check (pre-commit stage)
-      - id: import-sort-check
-        name: Import Sort Check (Ruff)
-        entry: uv run ruff check --select I
-        language: system
-        types: [python]
-        stages: [pre-commit]
-        args: [minigun, tests, scripts, docs/examples]
-        pass_filenames: false
-
-      # Lint check (pre-commit stage)
-      - id: lint-check
-        name: Lint Check (Ruff)
-        entry: uv run ruff check
+      # Format (pre-commit stage); reformatting a file fails the hook
+      - id: format
+        name: Format (Ruff)
+        entry: uv run ruff format
         language: system
         types: [python]
         stages: [pre-commit]
@@ -96,7 +78,7 @@ repos:
         pass_filenames: false
         stages: [pre-push]
 
-      # Run tests with coverage (manual stage - CI handles this on push/PR)
+      # Run tests with coverage (manual stage; CI runs it on v* tags)
       - id: test-coverage
         name: Tests with Coverage
         entry: uv run coverage run -m minigun.cli --time-budget 60
@@ -105,7 +87,7 @@ repos:
         pass_filenames: false
         stages: [manual]
 
-      # Coverage report (manual stage - CI handles this on push/PR)
+      # Coverage report (manual stage; CI runs it on v* tags)
       - id: coverage-report
         name: Coverage Report
         entry: uv run coverage report --show-missing --fail-under=60
@@ -113,16 +95,3 @@ repos:
         always_run: true
         pass_filenames: false
         stages: [manual]
-
-# CI configuration for pre-commit.ci
-ci:
-    autofix_commit_msg: |
-        [pre-commit.ci] auto fixes from pre-commit.com hooks
-
-        for more information, see https://pre-commit.ci
-    autofix_prs: true
-    autoupdate_branch: ''
-    autoupdate_commit_msg: '[pre-commit.ci] pre-commit autoupdate'
-    autoupdate_schedule: weekly
-    skip: [type-check-local, test-coverage, coverage-report]  # Skip resource-intensive hooks in CI
-    submodules: false
