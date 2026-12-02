@@ -188,16 +188,18 @@ def _digest(contents: dict[str, str], file: str, new: str) -> bool:
     root = f.temporary_path()
     for name, content in contents.items():
         (root / name).parent.mkdir(parents=True, exist_ok=True)
-        (root / name).write_text(content, encoding="utf-8")
+        (root / name).write_bytes(content.encode())
     before = fp.digest(root, contents)
     cached: dict[str, str] = {}
     same = fp.digest(root, contents, cached) == before
     target = root / file
-    old = target.read_text(encoding="utf-8") if target.exists() else None
-    if new == old:
+    # Bytes, not text: reading text translates newlines, so a file
+    # holding "\r" would read as "\n" and seem to change when rewritten.
+    old = target.read_bytes() if target.exists() else None
+    if new.encode() == old:
         return same and fp.digest(root, contents, {}) == before
     target.parent.mkdir(parents=True, exist_ok=True)
-    target.write_text(new, encoding="utf-8")
+    target.write_bytes(new.encode())
     after = fp.digest(root, contents, {})
     changed = file in contents
     # A cached content is what the digest uses, read or not.

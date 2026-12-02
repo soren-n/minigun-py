@@ -3,6 +3,16 @@
 Entries are written by hand. Add changes under Unreleased as they land;
 a release renames that heading to the version and date.
 
+## Unreleased
+
+### Fixes
+
+- The self-test of footprint digests compares file contents as bytes.
+  It read them back as text, which translates newlines, so a file
+  holding a lone carriage return seemed to change when rewritten
+  unchanged, failing the v7.1.1 CI on Linux for some seeds. The digests
+  themselves were right.
+
 ## v7.1.1 (2026-12-02)
 
 ### Fixes
