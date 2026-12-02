@@ -288,7 +288,8 @@ Minigun is a property-based testing library organized in layers:
   of project files, resolved by the imported modules' names (parent
   packages included), and `importers` is its reverse closure.
 - `fixture.py` - Filesystem fixtures under `.minigun`; temporary paths are
-  removed by the enclosing `scope()`, so nested runs clean only their own.
+  removed (read-only entries included) by the enclosing `scope()`, so
+  nested runs clean only their own.
 
 ### Orchestration
 - `orchestrator.py` - `run(RunConfig, modules)` for budgeted runs and

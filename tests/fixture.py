@@ -1,5 +1,6 @@
 """Properties of the filesystem fixtures."""
 
+import stat
 from pathlib import Path
 
 import minigun.fixture as f
@@ -35,6 +36,23 @@ def _scope(seed: int) -> bool:
             inner_existed = inner.is_dir()
         kept = permanent.is_dir()
         return inner_existed and not inner.exists() and outer.is_dir() and kept
+
+
+@context(g.bools(), g.bools())
+@prop("a scope and cleanup remove read-only files and directories")
+def _read_only(by_cleanup: bool, directory_too: bool) -> bool:
+    with isolated_fixtures():
+        with f.scope():
+            path = f.temporary_path()
+            inner = path / "objects"
+            inner.mkdir()
+            (inner / "object").write_text("object")
+            (inner / "object").chmod(stat.S_IREAD)
+            if directory_too:
+                inner.chmod(stat.S_IREAD | stat.S_IEXEC)
+            if by_cleanup:
+                f.cleanup_temporary()
+        return not path.exists()
 
 
 @prop("cleanup removes every temporary path")
@@ -82,6 +100,7 @@ spec = conj(
     _distinct,
     _copies,
     _scope,
+    _read_only,
     _cleanup,
     _isolated,
     _handed_over,

@@ -9,9 +9,11 @@ of generated structures.
 
 from __future__ import annotations
 
+import os
 import secrets
 import shutil
-from collections.abc import Iterator
+import stat
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -70,6 +72,24 @@ def permanent_path(source: Path | None = None) -> Path:
     return _fresh("permanent", source)
 
 
+def _writable(
+    function: Callable[[str], object], name: str, error: BaseException
+) -> None:
+    # Windows refuses to delete a read-only file, such as a git object,
+    # and POSIX to delete an entry of a read-only directory.
+    if not isinstance(error, PermissionError):
+        raise error
+    os.chmod(os.path.dirname(name), stat.S_IRWXU)
+    if not os.path.islink(name):
+        os.chmod(name, stat.S_IRWXU)
+    function(name)
+
+
+def _remove(path: Path) -> None:
+    """Remove a directory tree, read-only entries included."""
+    shutil.rmtree(path, onexc=_writable)
+
+
 @contextmanager
 def scope() -> Iterator[None]:
     """A scope whose temporary paths are removed when it ends.
@@ -84,7 +104,7 @@ def scope() -> Iterator[None]:
         _scopes.pop()
         for path in created:
             if path.exists():
-                shutil.rmtree(path)
+                _remove(path)
 
 
 def _detach() -> list[Path]:
@@ -108,4 +128,4 @@ def cleanup_temporary() -> None:
     """Remove every temporary fixture directory, whatever created it."""
     temporary = ROOT / "temporary"
     if temporary.exists():
-        shutil.rmtree(temporary)
+        _remove(temporary)

@@ -3,6 +3,16 @@
 Entries are written by hand. Add changes under Unreleased as they land;
 a release renames that heading to the version and date.
 
+## Unreleased
+
+### Fixes
+
+- A scope or `cleanup_temporary` removes temporary fixture directories
+  holding read-only files, such as a git repository's objects, which
+  Windows refused to delete, and read-only directories, which POSIX
+  systems refused to empty. The run crashed while cleaning up after
+  every property had passed, failing the v7.1.0 CI on Windows.
+
 ## v7.1.0 (2026-12-02)
 
 ### Features

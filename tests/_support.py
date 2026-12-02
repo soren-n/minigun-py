@@ -12,7 +12,6 @@ import datetime
 import math
 import os
 import secrets
-import shutil
 import string
 import subprocess
 from collections.abc import Callable, Iterator
@@ -1040,4 +1039,6 @@ def isolated_fixtures() -> Iterator[Path]:
         f.ROOT = previous
         # The shared parent stays: removing it would race with properties
         # creating roots of their own in other worker processes.
-        shutil.rmtree(root, ignore_errors=True)
+        # A law may never have created its root.
+        if root.exists():
+            f._remove(root)
