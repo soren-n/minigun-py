@@ -374,8 +374,15 @@ Python 3.12, 3.13 and 3.14, each job limited to 15 minutes so a hung run
 fails; `ruff format --check` and `ruff check` (including import sorting)
 run on Linux only, as does the distribution build/install check. Scope includes the `minigun`, `tests`,
 `scripts` and `docs/examples` directories. Locally, pre-commit runs ruff
-at commit and mypy on `minigun`, `scripts/bench` and `scripts/mutate.py`
-at pre-push.
+at commit (fixing what it can; a changed file fails the hook) and mypy on
+`minigun`, `scripts/bench` and `scripts/mutate.py` at pre-push. The hooks
+run the locked tools through `uv run`, so no tool version is pinned twice;
+install them with `uv run pre-commit install`.
+
+Dependabot proposes grouped uv and GitHub Actions updates monthly. Since
+CI does not run on pull requests, they are verified locally, usually by
+one branch running `uv lock --upgrade` that supersedes them. Minimum
+versions in `pyproject.toml` are ones the code was checked with.
 
 ## Project Configuration
 
