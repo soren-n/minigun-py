@@ -33,6 +33,13 @@ a release renames that heading to the version and date.
   that fails with a different exception, which shrinking rightly
   rejects.
 
+### Changes
+
+- `scripts/mutate.py` mutates `footprint`, `changes` and the new parts
+  of `orchestrator`, and a mutant survives only when its run reports as
+  many passing properties as the unmutated run, so a mutant that makes
+  the run evaluate nothing no longer survives.
+
 ## v7.0.0 (2026-11-12)
 
 ### Features

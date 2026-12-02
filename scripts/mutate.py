@@ -15,7 +15,8 @@ mutant also changes the harness running the tests: a broken generator
 draws the tests' own arguments, so a test can pass by never seeing the
 inputs the mutant gets wrong. Survivors are best read with that in mind.
 The run's verdict is computed by the code under test too, so a mutant
-survives only when its run both exits cleanly and reports a pass.
+survives only when its run both exits cleanly and reports a pass of as
+many properties as the unmutated run (a mutant may evaluate nothing).
 
 Run from the repository root, so the copies import this checkout::
 
@@ -92,8 +93,25 @@ TARGETS: dict[str, Target] = {
         frozenset(
             {"_resolve_modules", "check", "run", "__post_init__", "_select"}
             | {"_regressions", "record", "recorded_for", "_evaluate_modules"}
+            | {"_project_modules", "_select_changed", "_save_footprints"}
         ),
         ("orchestrator", "specify", "cli", "regressions"),
+    ),
+    "footprint": Target(
+        frozenset(
+            {"recording", "_free_tool", "computing", "project_files"}
+            | {"_content", "digest", "_footprint", "load", "save", "update"}
+            | {"reach", "__post_init__", "affected"}
+        ),
+        ("footprint", "cli"),
+    ),
+    "changes": Target(
+        frozenset(
+            {"listed", "_relative", "_git", "_paths", "_old", "_new"}
+            | {"since", "_undocumented", "_skeleton", "module_level_changed"}
+            | {"_targets", "import_graph", "importers"}
+        ),
+        ("changes", "cli"),
     ),
     "regressions": Target(
         frozenset(
@@ -304,9 +322,18 @@ def _copy(root: Path) -> None:
 
 
 def _run_tests(
-    root: Path, modules: tuple[str, ...], budget: float, seed: int
-) -> str:
-    """Run test modules in a copy: "pass", "fail" or "timeout"."""
+    root: Path,
+    modules: tuple[str, ...],
+    budget: float,
+    seed: int,
+    expected: int | None = None,
+) -> tuple[str, int]:
+    """Run test modules in a copy: "pass", "fail" or "timeout", and the
+    number of properties the run reported passing.
+
+    :param expected: The number of properties the run must report passing
+        to pass, when known.
+    """
     command = [
         sys.executable,
         "-m",
@@ -316,7 +343,7 @@ def _run_tests(
         "--seed",
         str(seed),
         "--output",
-        "quiet",
+        "json",
         "--modules",
         *modules,
     ]
@@ -331,16 +358,32 @@ def _run_tests(
             check=False,
         )
     except subprocess.TimeoutExpired:
-        return "timeout"
+        return "timeout", 0
     # The exit code is computed by the code under test: a mutant of
     # specify.combine can turn failing properties into a passing run, so
-    # the report must say so too.
-    passed = result.returncode == 0 and "Tests: PASS" in result.stdout
-    return "pass" if passed else "fail"
+    # the report must say so too, and a mutant of orchestrator.run can
+    # evaluate nothing and pass, so it must report every property.
+    try:
+        summary = json.loads(result.stdout)["summary"]
+        count = int(summary["total_passed"])
+        passed = (
+            result.returncode == 0
+            and summary["overall_success"] is True
+            and summary["total_failed"] == 0
+            and count == summary["total_tests"]
+            and (expected is None or count == expected)
+        )
+    except (ValueError, KeyError, TypeError):
+        return "fail", 0
+    return ("pass" if passed else "fail"), count
 
 
 def _worker(
-    root: Path, jobs: list[tuple[str, int]], budget: float, seed: int
+    root: Path,
+    jobs: list[tuple[str, int]],
+    budget: float,
+    seed: int,
+    expected: dict[str, int],
 ) -> list[Result]:
     results = []
     for name, index in jobs:
@@ -348,7 +391,9 @@ def _worker(
         path = root / "minigun" / f"{name}.py"
         path.write_text(source)
         try:
-            status = _run_tests(root, TARGETS[name].modules, budget, seed)
+            status, _ = _run_tests(
+                root, TARGETS[name].modules, budget, seed, expected[name]
+            )
         finally:
             path.write_text(_source(name))
         result = Result(name, index, line, description, status)
@@ -396,17 +441,21 @@ def main() -> None:
     for root in roots:
         _copy(root)
 
-    # Every target's tests must pass unmutated, or no mutant means anything.
+    # Every target's tests must pass unmutated, or no mutant means anything;
+    # a mutant's run must report as many passing properties.
+    expected: dict[str, int] = {}
     for name in names:
         modules = TARGETS[name].modules
-        if _run_tests(roots[0], modules, args.budget, args.seed) != "pass":
+        status, count = _run_tests(roots[0], modules, args.budget, args.seed)
+        if status != "pass" or count == 0:
             sys.exit(f"The tests of {name} fail without mutation")
+        expected[name] = count
 
     jobs = [(name, i) for name in names for i in range(count_sites(name))]
     shares = [jobs[w :: args.workers] for w in range(args.workers)]
     with concurrent.futures.ThreadPoolExecutor(args.workers) as pool:
         futures = [
-            pool.submit(_worker, root, share, args.budget, args.seed)
+            pool.submit(_worker, root, share, args.budget, args.seed, expected)
             for root, share in zip(roots, shares, strict=True)
         ]
         results = [r for future in futures for r in future.result()]

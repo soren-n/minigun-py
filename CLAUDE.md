@@ -101,7 +101,8 @@ Survivors are either equivalent mutants or behavior no test pins down.
 Because minigun tests itself, a mutated generator also draws the tests'
 arguments: a test of a generator should draw its inputs from another one.
 The run's exit code is computed by the code under test, so a mutant
-survives only when its run also prints "Tests: PASS".
+survives only when its JSON report also says every property passed,
+as many as in the unmutated run (a mutant may evaluate nothing).
 A drawn boundary value is rare in a large domain, and a property's time
 share is an equal part of the run whatever its attempt limit, so a test
 that must see a boundary value or every one of a list of cases should
