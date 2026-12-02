@@ -3,6 +3,15 @@
 Entries are written by hand. Add changes under Unreleased as they land;
 a release renames that heading to the version and date.
 
+## Unreleased
+
+### Fixes
+
+- The self-test of a stack that drops pushes no longer fails for some
+  seeds: its check that the shrunk program is minimal counted a removal
+  that fails with a different exception, which shrinking rightly
+  rejects.
+
 ## v7.0.0 (2026-11-12)
 
 ### Features

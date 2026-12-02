@@ -95,18 +95,20 @@ def _minimal(capacity: int, seed: int) -> bool:
     if example is None:
         return False
     # Shrinking ends at a locally minimal program: it fails, and every
-    # program with a step removed that could still run passes. Items
-    # need not reach 0: shrinking keeps the kind of failure, and two
-    # equal items may only change together for a pop of an empty stack
-    # to stay an IndexError.
+    # program with a step removed that could still run fails differently
+    # or not at all, since shrinking keeps the kind of failure (a removal
+    # may turn an IndexError into a ModelMismatch). Items need not reach
+    # 0: two equal items may only change together for a pop of an empty
+    # stack to stay an IndexError.
     program = example.args["program"]
     steps = program.steps
+    kind = type(example.exception)
 
     def _fails(candidate: tuple[Any, ...]) -> bool:
         try:
             st.Program(STACK, candidate).run(_Stack(capacity))
-        except (st.ModelMismatch, IndexError):
-            return True
+        except (st.ModelMismatch, IndexError) as error:
+            return type(error) is kind
         return False
 
     removed = [steps[:i] + steps[i + 1 :] for i in range(len(steps))]
