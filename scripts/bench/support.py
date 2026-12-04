@@ -143,6 +143,13 @@ class Counted:
 def trim(law: Law, dissection: Any) -> dict[str, Any]:
     """Walk a failing argument dissection to a minimal counterexample
     with the installed version's own trimmer."""
+    failure = getattr(_search, "_Failure", None)
+    if failure is not None:
+        # Since 6.6.0 the trimmer takes the failure found and returns its
+        # counterexample.
+        found = failure(dissection, 0, None, None)
+        example: dict[str, Any] = _search._trim(law, found, None).args
+        return example
     if IS_FORKING:
         # The arguments lead the result in every forking version; later
         # versions also return the steps taken and whether they finished.
