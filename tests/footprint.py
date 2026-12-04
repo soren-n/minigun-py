@@ -109,14 +109,57 @@ def _computing(seed: int) -> bool:
     sys.modules[name] = helper
     with fp.computing() as computed:
         user = _module(
-            directory, "user", f"import {name}\nVALUE = {name}.value()\n"
+            directory,
+            "user",
+            f"import json\nimport {name}\nVALUE = {name}.value()\n"
+            "TEXT = json.dumps(VALUE)\n",
         )
         # Outside an import nothing is attributed.
         helper.values().__next__()
     helper_file = helper.__file__ or ""
-    return computed.get(helper_file) == {user.__file__} and all(
-        helper_file not in modules for modules in computed.values()
+    # The standard library is never a project file.
+    return (
+        computed.get(helper_file) == {user.__file__}
+        and json.__file__ not in computed
+        and all(helper_file not in modules for modules in computed.values())
     )
+
+
+_THREADS_SOURCE = """\
+import _thread
+import subprocess
+import sys
+import threading
+
+# A thread's first function has only the monitoring callback below it.
+started = threading.Event()
+_thread.start_new_thread(started.set, ())
+STARTED = started.wait(30)
+JOINED = False
+OUTPUT = None
+if STARTED:  # Otherwise Thread.start and pipe readers would wait forever.
+    thread = threading.Thread(target=lambda: None)
+    thread.start()
+    thread.join(30)
+    JOINED = not thread.is_alive()
+    # Reads the pipes in threads on Windows.
+    OUTPUT = subprocess.run(
+        [sys.executable, "-c", "print('x')"],
+        capture_output=True,
+        text=True,
+        timeout=60,
+    ).stdout
+"""
+
+
+@prop(
+    "threads started while computing run, piped subprocesses finish", attempts=3
+)
+def _computing_threads(seed: int) -> bool:
+    directory = f.temporary_path()
+    with fp.computing():
+        module = _module(directory, f"threads{seed & 0xFFFF}", _THREADS_SOURCE)
+    return module.STARTED and module.JOINED and module.OUTPUT.strip() == "x"
 
 
 @context(programs(), g.int_range(0, 40), g.ints(), g.bools())
@@ -480,6 +523,7 @@ spec = conj(
     _nested,
     _tools,
     _computing,
+    _computing_threads,
     _project_files,
     _digest,
     _round_trip,

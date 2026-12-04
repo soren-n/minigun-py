@@ -142,20 +142,32 @@ def computing() -> Iterator[dict[str, set[str]]]:
     Every call is seen, not only the first, since a function may run as
     several modules are imported; meant for importing test modules. A
     call outside any import, under the program's ``__main__`` module, is
-    not recorded.
+    not recorded, nor are functions of the interpreter's own directories
+    (the standard library and installed packages) or without a file,
+    which ``project_files`` leaves out.
 
     :raises RuntimeError: When every ``sys.monitoring`` tool is in use.
     """
     monitoring = sys.monitoring
     tool = _free_tool("minigun import-time functions")
     found: dict[str, set[str]] = {}
+    disable = monitoring.DISABLE
+    # File names as imported, which may not be resolved.
+    prefixes = {sys.prefix, sys.base_prefix, sys.exec_prefix}
+    prefixes.update(map(str, _skipped_prefixes()))
+    skipped = tuple(os.path.join(prefix, "") for prefix in prefixes)
 
     def _seen(code: CodeType, offset: int) -> object:
+        filename = code.co_filename
+        if filename.startswith("<") or filename.startswith(skipped):
+            # Never a project file: seen once, not walked on every call.
+            return disable
         if not code.co_flags & inspect.CO_NEWLOCALS:
             return None  # A module or class body, not a function.
         # Frame 0 is this callback and frame 1 the function; the search
-        # starts at its caller.
-        frame: FrameType | None = sys._getframe(2)
+        # starts at its caller, which a thread's first function lacks
+        # (sys._getframe(2) would raise there, killing the thread).
+        frame: FrameType | None = sys._getframe(1).f_back
         while frame is not None and frame.f_code.co_name != "<module>":
             frame = frame.f_back
         # Outside an import the nearest module is the program's own.
@@ -167,6 +179,8 @@ def computing() -> Iterator[dict[str, set[str]]]:
 
     try:
         monitoring.register_callback(tool, monitoring.events.PY_START, _seen)
+        # Locations disabled by an earlier tool would stay silent.
+        monitoring.restart_events()
         monitoring.set_events(tool, monitoring.events.PY_START)
         yield found
     finally:

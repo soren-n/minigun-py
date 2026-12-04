@@ -7,6 +7,15 @@ a release renames that heading to the version and date.
 
 ### Fixes
 
+- A run selecting by `--since` no longer hangs when a test module
+  starts a thread while it is imported, as `subprocess.run` with piped
+  output does on Windows. The import-time call tracing of
+  `footprint.computing` raised in a thread's first function, whose stack
+  has no caller, killing the thread; `Thread.start` and the pipe readers
+  then waited for it forever.
+- `footprint.computing` no longer walks the stack on every call of a
+  standard library or installed package function, which it never
+  records; each is seen once.
 - The self-test of footprint digests compares file contents as bytes.
   It read them back as text, which translates newlines, so a file
   holding a lone carriage return seemed to change when rewritten

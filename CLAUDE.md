@@ -268,7 +268,9 @@ Minigun is a property-based testing library organized in layers:
   recording, PY_START and PY_RESUME returning DISABLE, `restart_events`
   first) gives the files code ran in; `computing()` maps each function
   run while modules are imported to the modules being imported (every
-  call, nearest `<module>` frame, not `__main__`). Records file (format
+  call, nearest `<module>` frame, not `__main__`; never raises, since
+  it runs in every thread; functions of the interpreter's prefixes or
+  without a file are disabled). Records file (format
   tag, version 1, strict `load` raising `FootprintsError`, whole-file
   `save`), keyed by description: module, files relative to the project
   root (`project_files`: under the root, not the interpreter's prefixes,
