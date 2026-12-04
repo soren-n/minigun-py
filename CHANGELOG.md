@@ -35,6 +35,9 @@ a release renames that heading to the version and date.
   thousand: its generator discarded half its draws, and all ten draws
   allowed for one argument were sometimes discarded. It discards one in
   eight now.
+- The self-test of `--select` failed under heavy load: in its full run,
+  a share of 0.2 seconds sometimes ended the failing property after one
+  passing attempt. Its properties declare their attempts now.
 
 ## v7.1.2 (2026-12-04)
 

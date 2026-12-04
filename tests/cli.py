@@ -311,9 +311,19 @@ def _repeated_modules(seed: int) -> bool:
 @prop("--select runs matching properties with their full-run counterexample")
 def _select(seed: int) -> bool:
     directory = f.temporary_path()
-    (directory / "a.py").write_text(_named_module("alpha holds", 101))
-    (directory / "b.py").write_text(_named_module("beta fails", 50))
-    common = ["-t", "0.2", "-d", str(directory), "-s", str(seed)]
+    # Declared attempts all run whatever the load, and the budget leaves
+    # shrinking its time: under load, a share of 0.2 seconds sometimes
+    # ended beta after one passing attempt in the full run.
+    for name, desc, threshold in (
+        ("a", "alpha holds", 101),
+        ("b", "beta fails", 50),
+    ):
+        (directory / f"{name}.py").write_text(
+            _named_module(desc, threshold).replace(
+                f"@prop({desc!r})", f"@prop({desc!r}, attempts=200)"
+            )
+        )
+    common = ["-t", "5", "-d", str(directory), "-s", str(seed)]
     full_code, full = _json_main(common)
     alpha_code, alpha = _json_main([*common, "-k", "alpha"])
     beta_code, beta = _json_main([*common, "-k", "fails", "-k", "beta"])
