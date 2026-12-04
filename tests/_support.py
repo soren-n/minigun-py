@@ -226,6 +226,16 @@ class Interleave:
 
 
 @dataclass(frozen=True)
+class Lazy:
+    inner: "Program"
+
+
+@dataclass(frozen=True)
+class ArgumentPack:
+    items: tuple["Program", ...]
+
+
+@dataclass(frozen=True)
 class Stateful:
     """Programs of the machine ``stateful_machine`` builds: a put command
     per argument program and a take command drawing from the model."""
@@ -270,6 +280,8 @@ type Program = (
     | MapDict
     | MapSet
     | Interleave
+    | Lazy
+    | ArgumentPack
     | Stateful
 )
 
@@ -394,6 +406,12 @@ def interpret(program: Program) -> g.Generator[Any]:
             return g.map_set([interpret(item) for item in items])
         case Interleave(programs):
             return g.interleave(*[interpret(program) for program in programs])
+        case Lazy(inner):
+            return g.lazy(lambda: interpret(inner))
+        case ArgumentPack(items):
+            return g.argument_pack(
+                {f"a{i}": interpret(item) for i, item in enumerate(items)}
+            )
         case Stateful(_, _, max_steps):
             return st.programs(stateful_machine(program), max_steps)
         case _:
@@ -685,6 +703,16 @@ def member(program: Program, value: Any) -> bool:
             )
         case Interleave(programs):
             return isinstance(value, list) and _interleaves(programs, value)
+        case Lazy(inner):
+            return member(inner, value)
+        case ArgumentPack(items):
+            return (
+                isinstance(value, dict)
+                and list(value) == [f"a{i}" for i in range(len(items))]
+                and all(
+                    member(item, value[f"a{i}"]) for i, item in enumerate(items)
+                )
+            )
         case Stateful():
             return _runs_in(program, value)
         case _:
@@ -897,6 +925,9 @@ def _sized(depth: int) -> g.Generator[Program]:
     def _map_set(items: list[Program]) -> Program:
         return MapSet(tuple(items))
 
+    def _argument_pack(items: list[Program]) -> Program:
+        return ArgumentPack(tuple(items))
+
     def _interleave(programs: list[tuple[int, int, Program]]) -> Program:
         return Interleave(
             tuple(
@@ -932,6 +963,8 @@ def _sized(depth: int) -> g.Generator[Program]:
         (1, g.map(_map_dict, g.bounded_lists(0, 3, sub))),
         (1, g.map(_map_set, g.bounded_lists(1, 3, hashable_programs()))),
         (1, g.map(_interleave, g.bounded_lists(0, 3, step))),
+        (1, g.map(Lazy, sub)),
+        (1, g.map(_argument_pack, g.bounded_lists(0, 3, sub))),
         (
             1,
             g.map(
