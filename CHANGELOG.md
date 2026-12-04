@@ -3,7 +3,7 @@
 Entries are written by hand. Add changes under Unreleased as they land;
 a release renames that heading to the version and date.
 
-## Unreleased
+## v7.1.2 (2026-12-04)
 
 ### Fixes
 
