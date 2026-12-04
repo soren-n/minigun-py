@@ -23,6 +23,10 @@ constant; a change outside function bodies therefore also reaches the
 properties whose footprints import the changed file (see
 ``minigun.changes``).
 
+A file may also hold a record of what importing every test module ran
+(``Imports``), from which a later run chooses the test modules to import
+(``minigun.changes.plan_imports``).
+
 A file is JSON, written whole through a temporary file. It belongs to one
 machine and checkout: keep it out of version control.
 """
@@ -46,12 +50,15 @@ __all__ = [
     "VERSION",
     "FootprintsError",
     "Footprint",
+    "ImportedModule",
+    "Imports",
     "Changes",
     "Selection",
     "recording",
     "project_files",
     "digest",
     "load",
+    "load_imports",
     "save",
     "update",
     "affected",
@@ -60,8 +67,12 @@ __all__ = [
 #: The format tag of a footprints file.
 FORMAT = "minigun-footprints"
 
-#: The version of the format this module reads and writes.
-VERSION = 1
+#: The version of the format this module writes.
+VERSION = 2
+
+#: The versions of the format this module reads: version 1 has no
+#: record of imports.
+_READ_VERSIONS = frozenset({1, 2})
 
 _NOTE = (
     "The project files each property ran, recorded by minigun to select "
@@ -69,8 +80,11 @@ _NOTE = (
     "out of version control."
 )
 
-_TOP_KEYS = frozenset({"format", "version", "note", "footprints"})
+_TOP_KEYS = frozenset({"format", "version", "note", "footprints", "imports"})
 _KEYS = frozenset({"property", "module", "digest", "files"})
+_IMPORTS_KEYS = frozenset({"modules", "files", "computes", "graph"})
+_MODULE_KEYS = frozenset({"file", "properties"})
+_FILE_KEYS = frozenset({"content", "skeleton"})
 
 #: The directories under the project root whose files are never kept:
 #: virtual environments and minigun's fixtures.
@@ -264,6 +278,42 @@ class Footprint:
     digest: str
 
 
+@dataclass(frozen=True)
+class ImportedModule:
+    """A test module as recorded when every test module was imported.
+
+    :param file: Its file, as a POSIX path relative to the project root.
+    :param properties: The descriptions of the properties it defined.
+    """
+
+    file: str
+    properties: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class Imports:
+    """What importing every test module ran, recorded so that a later
+    run selecting by changes can import only the test modules the changes
+    may reach (``minigun.changes.plan_imports``).
+
+    Files are POSIX paths relative to the project root.
+
+    :param modules: Every test module imported, by name.
+    :param files: For every file whose code ran during the imports, its
+        content digest and the digest of its code outside function bodies
+        (``minigun.changes.skeleton_digest``; None when it has none).
+    :param computes: For a file whose functions ran while modules were
+        imported, the files of those modules (``computing``).
+    :param graph: The files each project file imports
+        (``minigun.changes.import_graph``).
+    """
+
+    modules: Mapping[str, ImportedModule]
+    files: Mapping[str, tuple[str, str | None]]
+    computes: Mapping[str, frozenset[str]]
+    graph: Mapping[str, frozenset[str]]
+
+
 def _footprint(path: Path, index: int, entry: Any) -> tuple[str, Footprint]:
     def _bad(why: str) -> FootprintsError:
         return FootprintsError(
@@ -289,15 +339,67 @@ def _footprint(path: Path, index: int, entry: Any) -> tuple[str, Footprint]:
     return desc, Footprint(module, tuple(sorted(set(files))), contents)
 
 
-def load(path: Path) -> dict[str, Footprint]:
-    """The footprints recorded in a file by property description; none
-    when the file does not exist.
+def _strings(value: Any) -> bool:
+    return isinstance(value, list) and all(isinstance(v, str) for v in value)
 
-    :raises FootprintsError: When the file cannot be read or is not a
-        footprints file of this version.
-    """
+
+def _imports(path: Path, data: Any) -> Imports:
+    def _bad(why: str) -> FootprintsError:
+        return FootprintsError(
+            f"The record of imports in the footprints file {path} {why}"
+        )
+
+    if not isinstance(data, dict) or set(data) != _IMPORTS_KEYS:
+        raise _bad(
+            "must be an object with the keys "
+            + ", ".join(sorted(_IMPORTS_KEYS))
+        )
+    modules, files = data["modules"], data["files"]
+    computes, graph = data["computes"], data["graph"]
+    if not isinstance(modules, dict) or not all(
+        isinstance(module, dict)
+        and set(module) == _MODULE_KEYS
+        and isinstance(module["file"], str)
+        and _strings(module["properties"])
+        for module in modules.values()
+    ):
+        raise _bad(
+            "has modules that are not objects with a file and a list of "
+            "properties"
+        )
+    if not isinstance(files, dict) or not all(
+        isinstance(state, dict)
+        and set(state) == _FILE_KEYS
+        and isinstance(state["content"], str)
+        and (state["skeleton"] is None or isinstance(state["skeleton"], str))
+        for state in files.values()
+    ):
+        raise _bad(
+            "has files that are not objects with a content digest and a "
+            "skeleton digest or null"
+        )
+    for name, mapping in (("computes", computes), ("graph", graph)):
+        if not isinstance(mapping, dict) or not all(
+            _strings(value) for value in mapping.values()
+        ):
+            raise _bad(f'has a "{name}" that does not map files to files')
+    return Imports(
+        {
+            name: ImportedModule(module["file"], tuple(module["properties"]))
+            for name, module in modules.items()
+        },
+        {
+            file: (state["content"], state["skeleton"])
+            for file, state in files.items()
+        },
+        {file: frozenset(found) for file, found in computes.items()},
+        {file: frozenset(found) for file, found in graph.items()},
+    )
+
+
+def _read(path: Path) -> tuple[dict[str, Footprint], Imports | None]:
     if not path.exists():
-        return {}
+        return {}, None
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, UnicodeDecodeError, json.JSONDecodeError) as error:
@@ -313,11 +415,12 @@ def load(path: Path) -> dict[str, Footprint]:
         raise FootprintsError(
             f"The footprints file {path} has unknown keys: {', '.join(unknown)}"
         )
-    if data.get("version") != VERSION:
+    if data.get("version") not in _READ_VERSIONS:
         raise FootprintsError(
             f"The footprints file {path} has version "
             f"{data.get('version')!r}; this version of minigun reads "
-            f"version {VERSION}; remove the file to record it again"
+            f"versions {', '.join(map(str, sorted(_READ_VERSIONS)))}; "
+            "remove the file to record it again"
         )
     entries = data.get("footprints")
     if not isinstance(entries, list):
@@ -332,12 +435,43 @@ def load(path: Path) -> dict[str, Footprint]:
                 f'The footprints file {path} records "{desc}" more than once'
             )
         footprints[desc] = footprint
-    return footprints
+    imports = data.get("imports")
+    if imports is not None and data["version"] == 1:
+        raise FootprintsError(
+            f"The footprints file {path} has version 1, which records no "
+            "imports, but holds a record of imports"
+        )
+    return footprints, None if imports is None else _imports(path, imports)
 
 
-def save(path: Path, footprints: Mapping[str, Footprint]) -> None:
-    """Write footprints to a file whole, creating its directory."""
-    data = {
+def load(path: Path) -> dict[str, Footprint]:
+    """The footprints recorded in a file by property description; none
+    when the file does not exist.
+
+    :raises FootprintsError: When the file cannot be read or is not a
+        footprints file of a version this module reads.
+    """
+    return _read(path)[0]
+
+
+def load_imports(path: Path) -> Imports | None:
+    """The record of imports in a footprints file; None when the file
+    does not exist or holds none.
+
+    :raises FootprintsError: When the file cannot be read or is not a
+        footprints file of a version this module reads.
+    """
+    return _read(path)[1]
+
+
+def save(
+    path: Path,
+    footprints: Mapping[str, Footprint],
+    imports: Imports | None = None,
+) -> None:
+    """Write footprints, and a record of imports when given, to a file
+    whole, creating its directory."""
+    data: dict[str, Any] = {
         "format": FORMAT,
         "version": VERSION,
         "note": _NOTE,
@@ -351,6 +485,28 @@ def save(path: Path, footprints: Mapping[str, Footprint]) -> None:
             for desc, footprint in sorted(footprints.items())
         ],
     }
+    if imports is not None:
+        data["imports"] = {
+            "modules": {
+                name: {
+                    "file": module.file,
+                    "properties": list(module.properties),
+                }
+                for name, module in sorted(imports.modules.items())
+            },
+            "files": {
+                file: {"content": content, "skeleton": skeleton}
+                for file, (content, skeleton) in sorted(imports.files.items())
+            },
+            "computes": {
+                file: sorted(found)
+                for file, found in sorted(imports.computes.items())
+            },
+            "graph": {
+                file: sorted(found)
+                for file, found in sorted(imports.graph.items())
+            },
+        }
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = path.with_name(path.name + ".tmp")
     temporary.write_text(json.dumps(data, indent=1) + "\n", encoding="utf-8")

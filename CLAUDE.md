@@ -271,8 +271,8 @@ Minigun is a property-based testing library organized in layers:
   call, nearest `<module>` frame, not `__main__`; never raises, since
   it runs in every thread; functions of the interpreter's prefixes or
   without a file are disabled). Records file (format
-  tag, version 1, strict `load` raising `FootprintsError`, whole-file
-  `save`), keyed by description: module, files relative to the project
+  tag, version 2, reading 1, strict `load` raising `FootprintsError`,
+  whole-file `save`), keyed by description: module, files relative to the project
   root (`project_files`: under the root, not the interpreter's prefixes,
   `.venv` or `.minigun`) and a `digest` of their contents. `update`
   merges a still-current footprint with a new recording and drops
@@ -280,7 +280,10 @@ Minigun is a property-based testing library organized in layers:
   `module_level`, `computes`) and `affected`: a property runs when it
   has no footprint, its digest changed, or its files meet a change's
   `reach` (the file; its importers when module-level; computed modules
-  and their importers).
+  and their importers). The file may also hold `Imports` (`load_imports`,
+  `save(..., imports)`): what importing every test module ran (modules
+  with their properties, files with content and skeleton digests,
+  import-time calls, import graph).
 - `changes.py` - Where changes come from: `listed` (every file counts as
   module-level) and `since` (git: merge base of REF and HEAD against the
   working tree, untracked included, `--no-renames`, paths resolved from
@@ -289,6 +292,13 @@ Minigun is a property-based testing library organized in layers:
   and docstrings removed. `import_graph` reads every import statement
   of project files, resolved by the imported modules' names (parent
   packages included), and `importers` is its reverse closure.
+  `record_imports` makes the `Imports` record; `plan_imports` chooses
+  the test modules to import before any is (`ImportPlan`: None for
+  every one with `why`: module-level changes, no record, or a recorded
+  file changed outside bodies since; files changed only in bodies since
+  the record count as changes for imports only), and its `computes`
+  (record reach, importers included) are merged into the changes
+  (`with_computes`).
 - `fixture.py` - Filesystem fixtures under `.minigun`; temporary paths are
   removed (read-only entries included) by the enclosing `scope()`, so
   nested runs clean only their own.
@@ -306,7 +316,11 @@ Minigun is a property-based testing library organized in layers:
   `Outcome.files` (`evaluate_property(record=True)`, also in workers)
   into the footprints file after the run, relative to the cwd;
   `RunConfig.changes` (needs `footprints`) prunes the modules further by
-  `footprint.affected`, the import graph built from `sys.modules`. An
+  `footprint.affected`, the import graph built from `sys.modules` (when
+  a change is module-level or computes). `RunConfig.unimported` (modules
+  the CLI did not import, with their recorded properties) counts toward
+  `considered` and `select` patterns; `RunConfig.imports` replaces the
+  saved record of imports, otherwise kept. An
   empty selection runs nothing and passes; reporters get `changes`.
 - `parallel.py` - Parallel evaluation in a `spawn` process pool. Workers
   rebuild the specs from the loaders and evaluate whole properties;
@@ -333,8 +347,10 @@ Minigun is a property-based testing library organized in layers:
   selected property's first arguments for a seed without running laws
   (rejects run-only flags). `--footprints`/`-f FILE`, and
   `--changed PATH...` (`-` reads stdin) or `--since REF`, exclusive and
-  needing `--footprints`; with `--since`, test modules are imported under
-  `footprint.computing()`. Whole specs are passed to `run` with the
+  needing `--footprints`; changes are found before discovery, and only
+  the modules of `changes.plan_imports` are imported; with `--since`,
+  under `footprint.computing()` and `recording()`, and a run importing
+  every module records `Imports`. Whole specs are passed to `run` with the
   selection patterns.
 
 ## Key Patterns

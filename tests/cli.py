@@ -3,12 +3,15 @@
 import contextlib
 import io
 import json
+import os
 import shlex
+import subprocess
 import sys
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
+import minigun
 import minigun.cli as cli
 import minigun.fixture as f
 import minigun.generate as g
@@ -864,6 +867,189 @@ def _reached(
     )
 
 
+def _marked(name: str, markers: Path, body: str) -> str:
+    """A test module recording that it was imported."""
+    return (
+        "import pathlib\n"
+        "from minigun.specify import prop\n"
+        f"{body}"
+        f"pathlib.Path({str(markers)!r}).joinpath({name!r}).touch()\n"
+    )
+
+
+_PLANNED = {
+    "_ha.py": "def value():\n    return 1\n",
+    "_hb.py": "def value():\n    return 2\n",
+    # Only ever run while _c is imported, computing its constant.
+    "_build.py": "def build():\n    return 3\n",
+    "_c.py": "from ._build import build\nLIMIT = build()\n",
+}
+
+
+def _planned_module(name: str, uses: str, value: int) -> str:
+    return (
+        f"from . import {uses}\n"
+        f"@prop('{name} holds')\n"
+        "def _p(x: int) -> bool:\n"
+        f"    return {uses}.{'LIMIT' if uses == '_c' else 'value()'} == {value}\n"
+        "spec = _p\n"
+    )
+
+
+def _cli_run(
+    project: Path,
+    footprints: Path,
+    markers: Path,
+    since: bool = True,
+    flags: tuple[str, ...] = (),
+) -> tuple[bool, set[str], dict[str, Any]]:
+    """Run the command line in a process of its own, as a fresh one
+    imports every module again; the test modules it imported, and its
+    JSON report."""
+    for marker in markers.iterdir():
+        marker.unlink()
+    # The minigun under test, which may not be the one installed.
+    path = os.pathsep.join(
+        [
+            str(Path(minigun.__file__).parent.parent),
+            os.environ.get("PYTHONPATH", ""),
+        ]
+    )
+    completed = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "minigun",
+            "--time-budget",
+            "0.3",
+            "--output",
+            "json",
+            "--footprints",
+            str(footprints),
+            *(["--since", "HEAD"] if since else []),
+            *flags,
+        ],
+        cwd=project,
+        capture_output=True,
+        text=True,
+        env={**os.environ, "PYTHONPATH": path},
+        check=False,
+    )
+    text = completed.stdout
+    report = json.loads(text[text.index("{") :]) if "{" in text else {}
+    imported = {marker.name for marker in markers.iterdir()}
+    return completed.returncode == 0, imported, report
+
+
+@prop(
+    "--since imports only the test modules the changes may reach",
+    attempts=1,
+)
+def _planned_imports(seed: int) -> bool:
+    project = f.temporary_path().resolve()
+    markers = f.temporary_path().resolve()
+    tests = project / "tests"
+    tests.mkdir()
+    for name, source in _PLANNED.items():
+        (tests / name).write_text(source)
+    for name, uses, value in (
+        ("ma", "_ha", 1),
+        ("mb", "_hb", 2),
+        ("mc", "_c", 3),
+    ):
+        (tests / f"{name}.py").write_text(
+            _marked(name, markers, _planned_module(name, uses, value))
+        )
+    (project / ".gitignore").write_text("__pycache__/\n")
+    git(project, "init", "-q")
+    git(project, "add", ".")
+    git(project, "commit", "-q", "-m", "base")
+    footprints = f.temporary_path().resolve() / "footprints.json"
+    every = {"ma", "mb", "mc"}
+    checks: list[bool] = []
+
+    def _expect(
+        imported: set[str], ran: set[str], why: bool, since: bool = True
+    ) -> None:
+        ok, found, report = _cli_run(project, footprints, markers, since)
+        changes = report.get("config", {}).get("changes") or {}
+        checks.append(
+            ok
+            and found == imported
+            and _ran(report) == ran
+            and (not since or changes.get("considered") == len(every))
+            and (
+                not since or (changes.get("imported_every") is not None) == why
+            )
+            and (
+                not since
+                or why
+                or changes.get("unimported") == sorted(every - imported)
+            )
+        )
+
+    def _commit() -> None:
+        git(project, "add", ".")
+        git(project, "commit", "-q", "-m", "edit")
+
+    # Recorded footprints, but no imports of every module yet: every
+    # module is imported. A body edit to a function only run to compute
+    # a module's constant reaches the modules importing that module.
+    _expect(every, {"ma holds", "mb holds", "mc holds"}, False, since=False)
+    (tests / "_build.py").write_text("def build():\n    return 1 + 2\n")
+    _expect(every, {"mc holds"}, True)
+    _commit()
+    # A body edit that only module A's properties ran.
+    (tests / "_ha.py").write_text("def value():\n    return 0 + 1\n")
+    _expect({"ma"}, {"ma holds"}, False)
+    _expect({"ma"}, {"ma holds"}, False)
+    # A pattern may match only properties of modules not imported.
+    ok, found, report = _cli_run(
+        project, footprints, markers, flags=("--select", "mb holds")
+    )
+    checks.append(
+        ok
+        and found == {"ma"}
+        and _ran(report) == set()
+        and report["config"]["changes"]["considered"] == 1
+    )
+    # The same reach by the record of imports, without importing all.
+    (tests / "_build.py").write_text("def build():\n    return 2 + 1\n")
+    _expect({"ma", "mc"}, {"ma holds", "mc holds"}, False)
+    # A module-level edit imports every module.
+    (tests / "_hb.py").write_text("X = 0\ndef value():\n    return 2\n")
+    _expect(every, {"ma holds", "mb holds", "mc holds"}, True)
+    _commit()
+    # Nothing changed since HEAD: nothing is imported.
+    _expect(set(), set(), False)
+    # A body edit made after the imports were recorded, before the
+    # reference, still imports what it may reach.
+    (tests / "_build.py").write_text("def build():\n    return 3 * 1\n")
+    _commit()
+    _expect({"mc"}, set(), False)
+    # A footprint outdated by a change before the reference imports its
+    # module.
+    data = json.loads(footprints.read_text())
+    for entry in data["footprints"]:
+        if entry["property"] == "mb holds":
+            entry["digest"] = "outdated"
+    footprints.write_text(json.dumps(data))
+    _expect({"mb", "mc"}, {"mb holds"}, False)
+    # A test module the record of imports does not name is imported.
+    data = json.loads(footprints.read_text())
+    del data["imports"]["modules"]["ma"]
+    footprints.write_text(json.dumps(data))
+    _expect({"ma", "mc"}, set(), False)
+    # A new test module is a module-level change: every module is
+    # imported, the new one included.
+    (tests / "md.py").write_text(
+        _marked("md", markers, _planned_module("md", "_ha", 1))
+    )
+    every.add("md")
+    _expect(every, {"md holds"}, True)
+    return all(checks)
+
+
 @prop("a property selected by changes finds its full-run counterexample")
 def _changed_counterexample(seed: int) -> bool:
     project = f.temporary_path().resolve()
@@ -967,6 +1153,7 @@ spec = conj(
     _reached,
     _changed_counterexample,
     _changed_stdin,
+    _planned_imports,
 )
 
 

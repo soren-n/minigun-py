@@ -274,21 +274,93 @@ def _footprints() -> g.Generator[dict[str, fp.Footprint]]:
     )
 
 
-@context(_footprints())
+_NAMES = ["a.py", "b.py", "é/c.py"]
+
+
+def _imports() -> g.Generator[fp.Imports | None]:
+    files = g.bounded_sets(0, 3, g.one_of(_NAMES))
+    return g.optional(
+        g.map(
+            lambda modules, states, computes, graph: fp.Imports(
+                modules,
+                states,
+                {file: frozenset(found) for file, found in computes.items()},
+                {file: frozenset(found) for file, found in graph.items()},
+            ),
+            g.bounded_dicts(
+                0,
+                2,
+                g.one_of(["m", "n"]),
+                g.map(
+                    lambda file, descs: fp.ImportedModule(file, tuple(descs)),
+                    g.one_of(_NAMES),
+                    g.bounded_lists(0, 2, g.strings()),
+                ),
+            ),
+            g.bounded_dicts(
+                0,
+                3,
+                g.one_of(_NAMES),
+                g.tuples(g.words(), g.optional(g.words())),
+            ),
+            g.bounded_dicts(0, 3, g.one_of(_NAMES), files),
+            g.bounded_dicts(0, 3, g.one_of(_NAMES), files),
+        )
+    )
+
+
+@context(_footprints(), _imports())
 @prop("a footprints file reads back what was written")
-def _round_trip(footprints: dict[str, fp.Footprint]) -> bool:
+def _round_trip(
+    footprints: dict[str, fp.Footprint], imports: fp.Imports | None
+) -> bool:
     path = f.temporary_path() / "two" / "levels" / "footprints.json"
-    fp.save(path, footprints)
+    fp.save(path, footprints, imports)
     missing = f.temporary_path() / "none.json"
-    return fp.load(path) == footprints and fp.load(missing) == {}
+    # Version 1 recorded no imports.
+    old = f.temporary_path() / "old.json"
+    data = json.loads(path.read_text())
+    data.pop("imports", None)
+    old.write_text(json.dumps({**data, "version": 1}))
+    return (
+        fp.load(path) == footprints
+        and fp.load_imports(path) == imports
+        and fp.load(missing) == {}
+        and fp.load_imports(missing) is None
+        and fp.load(old) == footprints
+        and fp.load_imports(old) is None
+    )
 
 
 _ENTRY = {"property": "p", "module": "m", "digest": "d", "files": ["a.py"]}
+_IMPORTS: dict[str, Any] = {
+    "modules": {"m": {"file": "m.py", "properties": ["p"]}},
+    "files": {"a.py": {"content": "c", "skeleton": None}},
+    "computes": {"a.py": ["m.py"]},
+    "graph": {"m.py": ["a.py"]},
+}
 _MALFORMED: list[object] = [
     "not json",
     [],
     {"format": "other", "version": 1, "footprints": []},
-    {"format": fp.FORMAT, "version": 2, "footprints": []},
+    {"format": fp.FORMAT, "version": 3, "footprints": []},
+    {"format": fp.FORMAT, "version": 1, "footprints": [], "imports": _IMPORTS},
+    *(
+        {"format": fp.FORMAT, "version": 2, "footprints": [], "imports": bad}
+        for bad in [
+            [],
+            {**_IMPORTS, "extra": {}},
+            {key: value for key, value in _IMPORTS.items() if key != "graph"},
+            {**_IMPORTS, "modules": {"m": {"file": "a.py"}}},
+            {**_IMPORTS, "modules": {"m": {"file": 1, "properties": []}}},
+            {**_IMPORTS, "modules": {"m": {"file": "a.py", "properties": [1]}}},
+            {**_IMPORTS, "files": {"a.py": {"content": "c"}}},
+            {**_IMPORTS, "files": {"a.py": {"content": 1, "skeleton": None}}},
+            {**_IMPORTS, "files": {"a.py": {"content": "c", "skeleton": 1}}},
+            {**_IMPORTS, "computes": {"a.py": "b.py"}},
+            {**_IMPORTS, "graph": []},
+        ]
+    ),
     {"format": fp.FORMAT, "version": 1},
     {"format": fp.FORMAT, "version": 1, "footprints": [], "extra": 1},
     {"format": fp.FORMAT, "version": 1, "footprints": [{"property": "p"}]},

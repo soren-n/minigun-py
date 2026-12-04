@@ -3,6 +3,35 @@
 Entries are written by hand. Add changes under Unreleased as they land;
 a release renames that heading to the version and date.
 
+## Unreleased
+
+### Features
+
+- `--since` imports only the test modules the changes may reach, when
+  every change is inside function bodies, instead of importing (and
+  tracing) every test module first. A `--since` run that imports every
+  module records what the imports ran in the footprints file
+  (`footprint.Imports`, version 2 of the format; version 1 files still
+  load): each test module's properties, the files the imports ran with
+  digests of their contents and skeletons, import-time calls and the
+  import graph. `changes.plan_imports` chooses the modules from it
+  before any import; every module is imported for a change outside
+  function bodies, `--changed`, no record, or a file the imports ran
+  that changed outside function bodies since the record. The report
+  counts the properties of the modules not imported among those
+  considered and says how many were left out, or why none was
+  (`unimported` and `imported_every` in JSON), and `--select` patterns
+  may match their properties. `RunConfig` takes `unimported`,
+  `imported_every` and `imports`.
+
+### Fixes
+
+- A change inside a function body that runs while a module is imported
+  reaches the properties whose footprints import that module, as
+  documented. The import graph was only built when some change was
+  outside function bodies, so otherwise only the properties whose
+  footprints held the module itself were selected.
+
 ## v7.1.2 (2026-12-04)
 
 ### Fixes

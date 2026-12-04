@@ -23,8 +23,7 @@ from __future__ import annotations
 
 import os
 import secrets
-import sys
-from collections.abc import Callable
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from enum import StrEnum
 from pathlib import Path
@@ -116,6 +115,14 @@ class RunConfig:
         footprints recorded in ``footprints``, which it needs; with
         ``select``, only the properties both keep. A property without a
         footprint is always run. None runs every property.
+    :param unimported: The property descriptions of each test module of
+        the run that was not imported, by module name, because the changes
+        cannot reach it (``minigun.changes.plan_imports``): they count as
+        considered, and selection patterns may match them.
+    :param imported_every: Why every test module was imported, for the
+        report, when the changes were planned for and none was skipped.
+    :param imports: A record of importing every test module, saved in the
+        footprints file in place of the one it holds; None keeps that.
     """
 
     time_budget: float
@@ -127,6 +134,9 @@ class RunConfig:
     verbose: bool = False
     footprints: Path | None = None
     changes: footprint.Changes | None = None
+    unimported: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
+    imported_every: str = ""
+    imports: footprint.Imports | None = None
 
     def __post_init__(self) -> None:
         if self.time_budget <= 0:
@@ -139,6 +149,10 @@ class RunConfig:
             raise ValueError("A selection needs at least one pattern")
         if self.changes is not None and self.footprints is None:
             raise ValueError("Selecting by changes needs a footprints file")
+        if self.unimported and self.changes is None:
+            raise ValueError("Only a selection by changes leaves modules out")
+        if self.imports is not None and self.footprints is None:
+            raise ValueError("A record of imports needs a footprints file")
 
 
 def _seed(seed: int | None) -> int:
@@ -248,17 +262,23 @@ def _evaluate_modules(
 
 
 def _select(
-    modules: list[TestModule], patterns: tuple[str, ...] | None
+    modules: list[TestModule],
+    patterns: tuple[str, ...] | None,
+    elsewhere: Iterable[str] = (),
 ) -> list[TestModule]:
     """The modules pruned to the properties whose descriptions contain
     one of the patterns, without modules none of whose properties are
     selected.
+
+    :param elsewhere: Descriptions of properties of modules not given,
+        which patterns may match.
 
     :raises SpecificationError: When a pattern matches no property.
     """
     if patterns is None:
         return modules
     descs = [prop.desc for module in modules for prop in collect(module.spec)]
+    descs.extend(elsewhere)
     unmatched = [
         pattern
         for pattern in patterns
@@ -280,19 +300,6 @@ def _select(
     return selected
 
 
-def _project_modules(root: Path) -> dict[str, str]:
-    """The file of every imported module under the project root, by
-    module name, relative to the root."""
-    found: dict[str, str] = {}
-    for name, module in list(sys.modules.items()):
-        filename = getattr(module, "__file__", None)
-        if isinstance(filename, str):
-            files = footprint.project_files(root, [filename])
-            if files:
-                found[name] = files[0]
-    return found
-
-
 def _select_changed(
     modules: list[TestModule],
     footprints: dict[str, footprint.Footprint],
@@ -303,10 +310,11 @@ def _select_changed(
     modules none of whose properties are reached."""
     descs = [prop.desc for module in modules for prop in collect(module.spec)]
     graph: dict[str, set[str]] = {}
-    if changes.module_level:
+    # Both reach the files importing a module.
+    if changes.module_level or changes.computes:
         graph = ch.import_graph(
             root,
-            _project_modules(root),
+            ch.project_modules(root),
             {file for f in footprints.values() for file in f.files},
         )
     selection = footprint.affected(
@@ -327,6 +335,7 @@ def _select_changed(
 def _save_footprints(
     path: Path,
     footprints: dict[str, footprint.Footprint],
+    imports: footprint.Imports | None,
     root: Path,
     modules: list[TestModule],
     reporter: Reporter,
@@ -341,7 +350,7 @@ def _save_footprints(
         for module in modules
     }
     footprint.save(
-        path, footprint.update(footprints, root, recorded, properties)
+        path, footprint.update(footprints, root, recorded, properties), imports
     )
 
 
@@ -429,14 +438,24 @@ def run(config: RunConfig, modules: list[TestModule]) -> bool:
         ],
     )
     whole = modules
-    modules = _select(modules, config.select)
+    unimported = [
+        desc for descs in config.unimported.values() for desc in descs
+    ]
+    modules = _select(modules, config.select, unimported)
     root = Path.cwd()
     record = config.footprints is not None
     footprints = (
         {} if config.footprints is None else footprint.load(config.footprints)
     )
+    imports = config.imports
+    if imports is None and config.footprints is not None:
+        imports = footprint.load_imports(config.footprints)
     selected: tuple[footprint.Changes, footprint.Selection] | None = None
-    considered = sum(len(collect(module.spec)) for module in modules)
+    patterns = config.select
+    considered = sum(len(collect(module.spec)) for module in modules) + sum(
+        patterns is None or any(pattern in desc for pattern in patterns)
+        for desc in unimported
+    )
     if config.changes is not None:
         modules, selection = _select_changed(
             modules, footprints, root, config.changes
@@ -450,7 +469,12 @@ def run(config: RunConfig, modules: list[TestModule]) -> bool:
     )
     reporter.start_run([module.name for module in modules], plans)
     if selected is not None:
-        reporter.changes(*selected, considered)
+        reporter.changes(
+            *selected,
+            considered,
+            unimported=sorted(config.unimported),
+            imported_every=config.imported_every,
+        )
     with fixture.scope():
         if not modules:
             success = True
@@ -479,7 +503,9 @@ def run(config: RunConfig, modules: list[TestModule]) -> bool:
                 record,
             )
     if config.footprints is not None:
-        _save_footprints(config.footprints, footprints, root, whole, reporter)
+        _save_footprints(
+            config.footprints, footprints, imports, root, whole, reporter
+        )
     reporter.finish()
     return success
 

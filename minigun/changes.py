@@ -18,25 +18,43 @@ bodies. A function that runs while a module is imported computes that
 module's module-level values, so a change to its file also reaches the
 properties whose footprints hold or import that module
 (``Changes.computes``).
+
+Before any test module is imported, ``plan_imports`` chooses the ones the
+changes may reach, from the footprints and a record of what importing
+every test module ran (``record_imports``, kept in the footprints file);
+it imports every one when a change is outside function bodies or the
+record cannot be trusted.
 """
 
 from __future__ import annotations
 
 import ast
+import dataclasses
+import hashlib
 import os
 import subprocess
+import sys
 from collections.abc import Iterable, Mapping
+from dataclasses import dataclass
 from pathlib import Path
 
-from minigun.footprint import Changes
+from minigun import footprint
+from minigun.footprint import Changes, Footprint, ImportedModule, Imports
 
 __all__ = [
     "ChangesError",
     "listed",
     "since",
     "module_level_changed",
+    "skeleton_digest",
     "import_graph",
     "importers",
+    "project_modules",
+    "project_computes",
+    "with_computes",
+    "record_imports",
+    "ImportPlan",
+    "plan_imports",
 ]
 
 
@@ -187,6 +205,16 @@ def _skeleton(source: str) -> str | None:
     return ast.dump(_Skeleton().visit(tree))
 
 
+def skeleton_digest(source: str | None) -> str | None:
+    """A digest of a Python file's code outside function bodies,
+    docstrings and comments; None for a missing file or one that does not
+    parse."""
+    skeleton = None if source is None else _skeleton(source)
+    if skeleton is None:
+        return None
+    return hashlib.sha256(skeleton.encode()).hexdigest()
+
+
 def module_level_changed(old: str | None, new: str | None) -> bool:
     """Whether two versions of a Python file differ outside function
     bodies, docstrings and comments; None is a missing version. An added
@@ -275,10 +303,31 @@ def import_graph(
 def importers(graph: Mapping[str, set[str]], file: str) -> frozenset[str]:
     """The files of an import graph importing a file, directly or not,
     the file itself included."""
+    return frozenset(_closure(_reverse(graph), file))
+
+
+def project_modules(root: Path) -> dict[str, str]:
+    """The file of every imported module under the project root, by
+    module name, relative to the root."""
+    found: dict[str, str] = {}
+    for name, module in list(sys.modules.items()):
+        filename = getattr(module, "__file__", None)
+        if isinstance(filename, str):
+            files = footprint.project_files(root, [filename])
+            if files:
+                found[name] = files[0]
+    return found
+
+
+def _reverse(graph: Mapping[str, Iterable[str]]) -> dict[str, set[str]]:
     reverse: dict[str, set[str]] = {}
     for importer, imported in graph.items():
         for target in imported:
             reverse.setdefault(target, set()).add(importer)
+    return reverse
+
+
+def _closure(reverse: Mapping[str, set[str]], file: str) -> set[str]:
     seen = {file}
     todo = [file]
     while todo:
@@ -286,4 +335,204 @@ def importers(graph: Mapping[str, set[str]], file: str) -> frozenset[str]:
             if importer not in seen:
                 seen.add(importer)
                 todo.append(importer)
-    return frozenset(seen)
+    return seen
+
+
+###############################################################################
+# Imports
+###############################################################################
+def project_computes(
+    root: Path, computed: Mapping[str, Iterable[str]]
+) -> dict[str, set[str]]:
+    """Import-time calls recorded by ``minigun.footprint.computing``,
+    restricted to project files, relative to the project root."""
+    found: dict[str, set[str]] = {}
+    for filename, modules in computed.items():
+        files = footprint.project_files(root, [filename])
+        kept = set(footprint.project_files(root, modules))
+        if files and kept:
+            found.setdefault(files[0], set()).update(kept)
+    return found
+
+
+def with_computes(
+    changes: Changes, computes: Mapping[str, Iterable[str]]
+) -> Changes:
+    """The changes with further import-time calls: for a changed file,
+    files of modules its functions ran while they were imported. Those
+    of files that did not change are left out."""
+    merged = {file: set(modules) for file, modules in changes.computes.items()}
+    for file, modules in computes.items():
+        if file in changes.files:
+            merged.setdefault(file, set()).update(modules)
+    return dataclasses.replace(
+        changes,
+        computes={
+            file: frozenset(modules)
+            for file, modules in merged.items()
+            if modules
+        },
+    )
+
+
+def _content(path: Path) -> str:
+    try:
+        return hashlib.sha256(path.read_bytes()).hexdigest()
+    except OSError:
+        return "missing"
+
+
+def _file_state(root: Path, file: str) -> tuple[str, str | None]:
+    path = root / file
+    skeleton = skeleton_digest(_new(path)) if file.endswith(".py") else None
+    return _content(path), skeleton
+
+
+def record_imports(
+    root: Path,
+    modules: Mapping[str, tuple[Path, Iterable[str]]],
+    ran: Iterable[str],
+    computed: Mapping[str, Iterable[str]],
+) -> Imports:
+    """The record of importing every test module, made right after the
+    imports.
+
+    :param modules: The file and property descriptions of every test
+        module imported, by name.
+    :param ran: The file names of the code that ran during the imports
+        (``minigun.footprint.recording``).
+    :param computed: What ``minigun.footprint.computing`` recorded during
+        the imports.
+    """
+    files = set(footprint.project_files(root, ran))
+    imported = {
+        name: ImportedModule(_relative(root, path), tuple(descs))
+        for name, (path, descs) in modules.items()
+    }
+    files.update(module.file for module in imported.values())
+    graph = import_graph(root, project_modules(root), files)
+    return Imports(
+        imported,
+        {file: _file_state(root, file) for file in sorted(files)},
+        {
+            file: frozenset(found)
+            for file, found in project_computes(root, computed).items()
+        },
+        {file: frozenset(found) for file, found in graph.items()},
+    )
+
+
+@dataclass(frozen=True)
+class ImportPlan:
+    """The test modules a run selecting by changes imports.
+
+    :param imported: The names of the test modules to import; None
+        imports every one.
+    :param skipped: The property descriptions of each test module not
+        imported, as recorded, by name.
+    :param computes: For a changed file, the files its functions reach
+        through the modules they ran in while those were imported, by
+        the record of imports, importers included
+        (``Changes.computes``).
+    :param why: Why every test module is imported, when it is.
+    """
+
+    imported: frozenset[str] | None
+    skipped: Mapping[str, tuple[str, ...]]
+    computes: Mapping[str, frozenset[str]]
+    why: str = ""
+
+
+def _every(why: str) -> ImportPlan:
+    return ImportPlan(None, {}, {}, why)
+
+
+def _named(files: Iterable[str]) -> str:
+    listed = sorted(files)
+    shown = ", ".join(listed[:3])
+    return shown + (f" and {len(listed) - 3} more" if len(listed) > 3 else "")
+
+
+def plan_imports(
+    footprints: Mapping[str, Footprint],
+    imports: Imports | None,
+    root: Path,
+    changes: Changes,
+    candidates: Mapping[str, Path],
+) -> ImportPlan:
+    """The test modules among ``candidates`` that changes may reach,
+    decided before any is imported.
+
+    Every test module is imported when a change is module-level (it
+    reaches importers, which footprints do not name), when there is no
+    record of imports, or when a file whose code ran during the recorded
+    imports changed outside function bodies since. Otherwise a test
+    module is imported when the record does not name it, when a change
+    reaches its file, or when one of its recorded properties has no
+    current footprint or a footprint holding a file a change reaches. A
+    change reaches its file, and, for a file whose functions ran while
+    modules were imported, those modules and the files importing them.
+    The files that changed only in function bodies since the record was
+    made count as changes here, so that what they now run at import is
+    imported too.
+
+    :param candidates: The files of the test modules, by name.
+    """
+    if changes.module_level:
+        return _every(
+            f"{_named(changes.module_level)} changed outside function bodies"
+        )
+    if imports is None:
+        return _every("no imports of every test module are recorded")
+    changed = set(changes.files)
+    for file, (content, skeleton) in imports.files.items():
+        current, current_skeleton = _file_state(root, file)
+        if current == content:
+            continue
+        if skeleton is None or current_skeleton != skeleton:
+            return _every(
+                f"{file} changed outside function bodies since every test "
+                "module was imported"
+            )
+        changed.add(file)
+    reverse = _reverse(imports.graph)
+    reaching: dict[str, set[str]] = {}
+    for file in changed:
+        for module in imports.computes.get(file, ()):
+            reaching.setdefault(file, set()).update(_closure(reverse, module))
+    reached = changed.union(*reaching.values())
+    contents: dict[str, str] = {}
+
+    def _imported(name: str, path: Path) -> bool:
+        module = imports.modules.get(name)
+        if module is None or module.file != _relative(root, path):
+            return True
+        if module.file in reached:
+            return True
+        for desc in module.properties:
+            found = footprints.get(desc)
+            if (
+                found is None
+                or found.module != name
+                or footprint.digest(root, found.files, contents) != found.digest
+                or not reached.isdisjoint(found.files)
+            ):
+                return True
+        return False
+
+    imported = frozenset(
+        name for name, path in candidates.items() if _imported(name, path)
+    )
+    return ImportPlan(
+        imported,
+        {
+            name: imports.modules[name].properties
+            for name in candidates
+            if name not in imported
+        },
+        {
+            file: frozenset(found)
+            for file, found in reaching.items()
+            if file in changes.files
+        },
+    )

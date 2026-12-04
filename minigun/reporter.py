@@ -30,6 +30,7 @@ import shlex
 import sys
 import textwrap
 import time
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
@@ -158,11 +159,16 @@ def _plural(count: int, noun: str, nouns: str) -> str:
 
 
 def describe_changes(
-    changes: Changes, selection: Selection, considered: int
+    changes: Changes,
+    selection: Selection,
+    considered: int,
+    unimported: Sequence[str] = (),
+    imported_every: str = "",
 ) -> str:
     """What a run selected by changed files: how many properties the
     changes reach of those the run considered, why the ones without a
-    current footprint run, and the changed files no property depends on."""
+    current footprint run, the changed files no property depends on, and
+    how many test modules were not imported, or why every one was."""
     files = _plural(len(changes.files), "changed file", "changed files")
     count = len(selection.selected)
     verb = "reaches" if len(changes.files) == 1 else "reach"
@@ -189,6 +195,14 @@ def describe_changes(
         lines.append(
             "No property depends on: " + ", ".join(selection.unattributed)
         )
+    if unimported:
+        lines.append(
+            "Not imported: "
+            + _plural(len(unimported), "test module", "test modules")
+            + " the changes cannot reach"
+        )
+    elif imported_every:
+        lines.append(f"Imported every test module: {imported_every}")
     return "\n".join(lines)
 
 
@@ -390,12 +404,27 @@ class Reporter:
         self.plans = {plan.desc: plan for plan in plans}
 
     def changes(
-        self, changes: Changes, selection: Selection, considered: int
+        self,
+        changes: Changes,
+        selection: Selection,
+        considered: int,
+        unimported: Sequence[str] = (),
+        imported_every: str = "",
     ) -> None:
         """The run evaluates only the properties changed files reach;
-        called after ``start_run``."""
-        self.selected_by = describe_changes(changes, selection, considered)
+        called after ``start_run``.
+
+        :param unimported: The test modules not imported, since the
+            changes cannot reach them.
+        :param imported_every: Why every test module was imported, when
+            the changes were planned for and none was left out.
+        """
+        self.selected_by = describe_changes(
+            changes, selection, considered, unimported, imported_every
+        )
         self.selected = {
+            "unimported": list(unimported),
+            "imported_every": imported_every or None,
             "source": changes.source,
             "files": sorted(changes.files),
             "module_level": sorted(changes.module_level),
@@ -564,9 +593,16 @@ class RichReporter(Reporter):
         self.console.print(table)
 
     def changes(
-        self, changes: Changes, selection: Selection, considered: int
+        self,
+        changes: Changes,
+        selection: Selection,
+        considered: int,
+        unimported: Sequence[str] = (),
+        imported_every: str = "",
     ) -> None:
-        super().changes(changes, selection, considered)
+        super().changes(
+            changes, selection, considered, unimported, imported_every
+        )
         self.console.print(
             f"[bold magenta]{escape(self.selected_by or '')}[/bold magenta]",
             highlight=False,

@@ -20,6 +20,7 @@ import secrets
 import sys
 import textwrap
 import types
+from collections.abc import Collection
 from pathlib import Path
 from typing import Any
 
@@ -212,10 +213,20 @@ def select_properties(
 
 
 def _discover(
-    test_dir: Path, modules: list[str] | None, patterns: list[str] | None
+    test_dir: Path,
+    modules: list[str] | None,
+    patterns: list[str] | None,
+    planned: Collection[str] | None = None,
+    elsewhere: Collection[str] = (),
 ) -> dict[str, Spec] | None:
     """The whole specifications of the selected modules by name, checked
     for the errors a run reports before it starts.
+
+    :param planned: The modules to import, chosen among the selected ones
+        by changes; they need not export a specification, and there may
+        be none.
+    :param elsewhere: The property descriptions of the selected modules
+        not imported, which patterns may match.
 
     :return: The specifications, or None when an error was printed:
         a missing test directory, broken modules, unknown module names,
@@ -235,25 +246,37 @@ def _discover(
                 print(f"Error: Module '{name}' not found.")
             print(f"Available modules: {', '.join(sorted(candidates))}")
             return None
-    specs, broken = discover_test_modules(test_dir, modules or None)
+    names = modules or None
+    if planned is not None:
+        names = [name for name in candidates if name in planned]
+    specs, broken = discover_test_modules(test_dir, names)
 
     if broken:
         for name, reason in sorted(broken.items()):
             print(f"Error: Test module '{name}' failed to load: {reason}")
         return None
     if modules:
-        missing = [name for name in modules if name not in specs]
+        missing = [
+            name
+            for name in modules
+            if name not in specs and (planned is None or name in planned)
+        ]
         if missing:
             for name in missing:
                 print(f"Error: Module '{name}' exports no 'spec: Spec'")
             return None
-        specs = {name: specs[name] for name in modules}
-    if not specs:
+        specs = {name: specs[name] for name in modules if name in specs}
+    if not specs and planned is None:
         print(f"No test modules found in {test_dir}")
         print("Tip: Test modules export a module-level 'spec: Spec'")
         return None
     if patterns:
         _, unmatched = select_properties(specs, patterns)
+        unmatched = [
+            pattern
+            for pattern in unmatched
+            if not any(pattern in desc for desc in elsewhere)
+        ]
         if unmatched:
             for pattern in unmatched:
                 print(f"Error: No property description contains '{pattern}'")
@@ -381,25 +404,44 @@ def run_tests(
         )
         return False
     root = Path.cwd()
-    computed: dict[str, set[str]] = {}
-    if since is None:
-        specs = _discover(test_dir, modules, patterns)
-    else:
-        # A function that runs while a module is imported computes its
-        # module-level values, so a change to it reaches that module.
-        with footprint.computing() as computed:
-            specs = _discover(test_dir, modules, patterns)
-    if specs is None:
-        return False
     changes: footprint.Changes | None = None
+    planned: ch.ImportPlan | None = None
     try:
         if changed is not None:
             changes = ch.listed(root, changed)
         elif since is not None:
-            changes = ch.since(root, since, _computes(root, computed))
+            changes = ch.since(root, since)
     except ch.ChangesError as error:
         print(f"Error: {error}")
         return False
+    if changes is not None and footprints is not None:
+        planned = _plan_imports(test_dir, modules, footprints, root, changes)
+        if planned is None:
+            return False
+    imports: footprint.Imports | None = None
+    if since is None:
+        specs = _discover(
+            test_dir,
+            modules,
+            patterns,
+            None if planned is None else planned.imported,
+            [] if planned is None else _descs(planned),
+        )
+    else:
+        assert planned is not None and changes is not None
+        # A function that runs while a module is imported computes its
+        # module-level values, so a change to it reaches that module.
+        with footprint.computing() as computed, footprint.recording() as ran:
+            specs = _discover(
+                test_dir, modules, patterns, planned.imported, _descs(planned)
+            )
+        if specs is not None and planned.imported is None and not modules:
+            imports = _record_imports(test_dir, specs, ran, computed, root)
+        changes = ch.with_computes(changes, ch.project_computes(root, computed))
+    if specs is None:
+        return False
+    if planned is not None and changes is not None:
+        changes = ch.with_computes(changes, planned.computes)
 
     # The whole specifications are run, pruned by the selection, so that
     # regressions files are checked against every property.
@@ -413,6 +455,9 @@ def run_tests(
         verbose=verbose,
         footprints=footprints,
         changes=changes,
+        unimported={} if planned is None else planned.skipped,
+        imported_every="" if planned is None else planned.why,
+        imports=imports,
     )
     test_modules = [
         TestModule(
@@ -431,16 +476,62 @@ def run_tests(
         return False
 
 
-def _computes(root: Path, computed: dict[str, set[str]]) -> dict[str, set[str]]:
-    """Recorded import-time calls restricted to project files, relative
-    to the project root."""
-    found: dict[str, set[str]] = {}
-    for filename, modules in computed.items():
-        files = footprint.project_files(root, [filename])
-        kept = set(footprint.project_files(root, modules))
-        if files and kept:
-            found.setdefault(files[0], set()).update(kept)
-    return found
+def _descs(planned: ch.ImportPlan) -> list[str]:
+    return [desc for descs in planned.skipped.values() for desc in descs]
+
+
+def _plan_imports(
+    test_dir: Path,
+    modules: list[str] | None,
+    footprints: Path,
+    root: Path,
+    changes: footprint.Changes,
+) -> ch.ImportPlan | None:
+    """The test modules among the selected ones that the changes may
+    reach, by the footprints file; None when an error was printed."""
+    try:
+        candidates = find_test_modules(test_dir)
+        if modules:
+            candidates = {
+                name: path
+                for name, path in candidates.items()
+                if name in modules
+            }
+        return ch.plan_imports(
+            footprint.load(footprints),
+            footprint.load_imports(footprints),
+            root,
+            changes,
+            candidates,
+        )
+    except (NotADirectoryError, footprint.FootprintsError) as error:
+        print(f"Error: {error}")
+        return None
+
+
+def _record_imports(
+    test_dir: Path,
+    specs: dict[str, Spec],
+    ran: set[str],
+    computed: dict[str, set[str]],
+    root: Path,
+) -> footprint.Imports:
+    """The record of importing every test module of a directory, those
+    without a specification included."""
+    return ch.record_imports(
+        root,
+        {
+            name: (
+                path,
+                []
+                if name not in specs
+                else [p.desc for p in collect(specs[name])],
+            )
+            for name, path in find_test_modules(test_dir).items()
+        },
+        ran,
+        computed,
+    )
 
 
 def _changed(paths: list[str]) -> list[str]:
@@ -600,7 +691,8 @@ Examples:
         help="Run only the properties reached by the files git finds "
         "changed since the merge base of REF and HEAD (committed, staged, "
         "unstaged and untracked), by --footprints, and those without a "
-        "current footprint",
+        "current footprint; when every change is inside function bodies, "
+        "only the test modules they may reach are imported",
     )
     parser.add_argument(
         "--verbose",

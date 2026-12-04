@@ -93,7 +93,7 @@ TARGETS: dict[str, Target] = {
         frozenset(
             {"_resolve_modules", "check", "run", "__post_init__", "_select"}
             | {"_regressions", "record", "recorded_for", "_evaluate_modules"}
-            | {"_project_modules", "_select_changed", "_save_footprints"}
+            | {"_select_changed", "_save_footprints"}
         ),
         ("orchestrator", "specify", "cli", "regressions"),
     ),
@@ -101,7 +101,8 @@ TARGETS: dict[str, Target] = {
         frozenset(
             {"recording", "_free_tool", "computing", "project_files"}
             | {"_content", "digest", "_footprint", "load", "save", "update"}
-            | {"reach", "__post_init__", "affected"}
+            | {"reach", "__post_init__", "affected", "_imports", "_read"}
+            | {"load_imports"}
         ),
         ("footprint", "cli"),
     ),
@@ -109,7 +110,10 @@ TARGETS: dict[str, Target] = {
         frozenset(
             {"listed", "_relative", "_git", "_paths", "_old", "_new"}
             | {"since", "_undocumented", "_skeleton", "module_level_changed"}
-            | {"_targets", "import_graph", "importers"}
+            | {"_targets", "import_graph", "importers", "skeleton_digest"}
+            | {"project_modules", "_reverse", "_closure", "project_computes"}
+            | {"with_computes", "_content", "_file_state", "record_imports"}
+            | {"plan_imports", "_imported"}
         ),
         ("changes", "cli"),
     ),
