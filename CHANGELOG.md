@@ -31,6 +31,10 @@ a release renames that heading to the version and date.
   documented. The import graph was only built when some change was
   outside function bodies, so otherwise only the properties whose
   footprints held the module itself were selected.
+- The self-test of `first_arguments` failed for about one attempt in a
+  thousand: its generator discarded half its draws, and all ten draws
+  allowed for one argument were sometimes discarded. It discards one in
+  eight now.
 
 ## v7.1.2 (2026-12-04)
 

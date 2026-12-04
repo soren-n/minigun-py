@@ -796,9 +796,11 @@ def _redraw(failing: int, seed: int) -> bool:
 def _first_arguments(n: int, seed: int) -> bool:
     tested: list[dict[str, int]] = []
 
-    # Half the draws are discarded, so attempts and arguments differ.
+    # One draw in eight is discarded, so attempts and arguments differ;
+    # with half, all ten draws allowed for one argument were discarded
+    # once in 1024 attempts (seed 3191581299139104710).
     @context(
-        g.filter(lambda x: x % 2 == 0, g.int_range(0, 10**6)),
+        g.filter(lambda x: x % 8 != 0, g.int_range(0, 10**6)),
         g.int_range(-5, 5),
     )
     @prop("records its arguments")
