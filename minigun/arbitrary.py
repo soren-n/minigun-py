@@ -94,8 +94,16 @@ def draw_int(rng: Rng, lower_bound: int, upper_bound: int) -> int:
 def draw_float(rng: Rng, lower_bound: float, upper_bound: float) -> float:
     """Draw a float ``x`` with ``lower_bound <= x <= upper_bound``.
 
-    :raises ValueError: When ``lower_bound > upper_bound``.
+    :raises ValueError: When a bound is NaN or infinite, or when
+        ``lower_bound > upper_bound``.
     """
+    # NaN would pass the order check below, and an infinite span
+    # interpolates to NaN.
+    if not (math.isfinite(lower_bound) and math.isfinite(upper_bound)):
+        raise ValueError(
+            f"draw_float requires finite bounds, got {lower_bound} and "
+            f"{upper_bound}"
+        )
     if lower_bound > upper_bound:
         raise ValueError(
             f"draw_float requires lower_bound <= upper_bound, got "

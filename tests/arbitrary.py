@@ -1,5 +1,6 @@
 """Properties of the random source: draws, bounds, forking."""
 
+import math
 import random
 import sys
 
@@ -78,6 +79,19 @@ def _draw_float_rejects(lower: float, upper: float, rng: random.Random) -> bool:
     except ValueError:
         return True
     return False
+
+
+@prop("draw_float rejects NaN and infinite bounds")
+def _draw_float_rejects_nonfinite(x: float, rng: random.Random) -> bool:
+    # Every non-finite bound, on either side, on every attempt.
+    for bad in (math.nan, math.inf, -math.inf):
+        for lower, upper in ((bad, x), (x, bad)):
+            try:
+                a.draw_float(rng, lower, upper)
+            except ValueError:
+                continue
+            return False
+    return True
 
 
 @context(
@@ -168,6 +182,7 @@ spec = conj(
     _draw_float_wide,
     _draw_float_spread,
     _draw_float_rejects,
+    _draw_float_rejects_nonfinite,
     _weighted_rejects,
     _choice_rejects,
     _probability_unit,

@@ -3,6 +3,14 @@
 Entries are written by hand. Add changes under Unreleased as they land;
 a release renames that heading to the version and date.
 
+## Unreleased
+
+### Fixes
+
+- `draw_float` raises `ValueError` for a NaN or infinite bound, as
+  `float_range` does. A NaN bound passed its order check unnoticed, and
+  infinite bounds drew NaN. minigun-rs refuses them the same way.
+
 ## v7.2.0 (2026-12-04)
 
 ### Features
