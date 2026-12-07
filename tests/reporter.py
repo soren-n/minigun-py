@@ -218,6 +218,39 @@ def _rich_truncates(length: int, seed: int) -> bool:
     return len(rows) == 1 and rows[0].startswith(f"│ {shown} ")
 
 
+#: Characters rich reads as markup, and a few around them.
+_MARKUP = "[]/\\@#abz= "
+
+
+@context(
+    g.bounded_strings(0, 12, _MARKUP),
+    g.bounded_strings(0, 12, _MARKUP),
+    g.bounded_strings(0, 12, _MARKUP),
+)
+@prop("the rich reporter shows the tests' text as written, markup and all")
+def _rich_verbatim(desc: str, module: str, value: str, seed: int) -> bool:
+    # Marked at both ends, so a count finds each place they are shown.
+    desc, module = f"~{desc}~", f"~{module}~"
+    path = ({"s": value + "!"}, {"s": value})
+    example = s.CounterExample({"s": value}, 0, shrinks=1, path=path)
+    outcome = Outcome(desc, False, False, 0.0, 1, 0, example, None)
+    text = _feed(
+        r.RichReporter(seed, 1.0, verbose=True),
+        [(module, [outcome])],
+        io.StringIO(),
+    )
+    shown = f"s = {value!r}"
+    return (
+        # The plan table, the progress line and the shrinking line.
+        text.count(desc) >= 3
+        # The module line and the summary table.
+        and text.count(module) >= 2
+        # The found panel, the failure panel and the shrink path.
+        and text.count(shown) >= 3
+        and f"s = {value + '!'!r}" in text
+    )
+
+
 @context(_modules())
 @prop("the rich reporter flags passing properties short of their limit")
 def _rich_short(modules: list[tuple[str, list[Outcome]]], seed: int) -> bool:
@@ -580,7 +613,8 @@ def _reproduce_quoting(desc: str, module: str, seed: int) -> bool:
 @prop("every reporter says where a new counterexample was recorded")
 def _recorded(seed: int) -> bool:
     modules = [("m", [_failing(None)])]
-    path = f"regressions/m{seed}.json"
+    # A path rich would take for markup, were it not escaped.
+    path = f"regressions/[m{seed}]/m.json"
 
     def _text(reporter: r.Reporter) -> str:
         buffer = io.StringIO()
@@ -676,6 +710,7 @@ spec = conj(
     _plain,
     _rich,
     _rich_truncates,
+    _rich_verbatim,
     _rich_short,
     _rich_budget,
     _announced,

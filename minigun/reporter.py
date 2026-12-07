@@ -40,6 +40,7 @@ from rich.console import Console
 from rich.markup import escape
 from rich.panel import Panel
 from rich.table import Table
+from rich.text import Text
 
 from minigun.budget import PropertyPlan
 from minigun.footprint import Changes, Selection
@@ -555,13 +556,31 @@ class QuietReporter(Reporter):
 # Rich console reporter
 ###############################################################################
 class RichReporter(Reporter):
-    """Console output with tables and progress lines."""
+    """Console output with tables and progress lines.
+
+    Rich reads markup in the strings it prints, so text from the tests
+    (module names, descriptions, arguments, errors, paths) is printed as
+    ``Text``: a value like ``[nan]`` or ``'[bold]'`` would otherwise be
+    taken for a tag and vanish, and a backslash before a bracket be
+    dropped.
+    """
 
     def __init__(
         self, seed: int, time_budget: float | None, verbose: bool = False
     ):
         super().__init__(seed, time_budget, verbose)
         self.console = Console()
+
+    def _verbatim(self, text: str, style: str = "") -> Text:
+        """Text from the tests, not read as markup, highlighted as the
+        console highlights what it prints."""
+        return self.console.highlighter(Text(text, style=style))
+
+    def _line(self, markup: str, text: str, style: str = "") -> Text:
+        """A line of ``markup`` followed by text from the tests."""
+        line = Text.from_markup(markup)
+        line.append_text(self._verbatim(text, style))
+        return line
 
     def start_run(
         self, module_names: list[str], plans: list[PropertyPlan]
@@ -585,7 +604,7 @@ class RichReporter(Reporter):
         table.add_column("Attempt Limit", justify="right", style="cyan")
         for plan in plans:
             table.add_row(
-                _truncate(plan.desc, 40),
+                Text(_truncate(plan.desc, 40)),
                 str(plan.cardinality),
                 str(plan.attempt_limit),
             )
@@ -610,10 +629,16 @@ class RichReporter(Reporter):
 
     def start_module(self, name: str) -> None:
         super().start_module(name)
-        self.console.print(f"\n[bold cyan]Testing module: {name}[/bold cyan]")
+        self.console.print(
+            self._line(
+                "\n[bold cyan]Testing module: [/bold cyan]", name, "bold cyan"
+            )
+        )
 
     def start_property(self, desc: str) -> None:
-        self.console.print(f"  [yellow]Running:[/yellow] {desc}", end="")
+        self.console.print(
+            self._line("  [yellow]Running:[/yellow] ", desc), end=""
+        )
 
     def found_counter_example(self, desc: str, example: CounterExample) -> None:
         where = (
@@ -624,7 +649,7 @@ class RichReporter(Reporter):
         self.console.print(f" [red]{where}, shrinking[/red]")
         self.console.print(
             Panel(
-                format_arguments(example.args),
+                self._verbatim(format_arguments(example.args)),
                 title="[red]Found[/red]",
                 title_align="left",
                 border_style="red",
@@ -632,7 +657,9 @@ class RichReporter(Reporter):
             )
         )
         # The verdict follows on a progress line of its own.
-        self.console.print(f"  [yellow]Shrinking:[/yellow] {desc}", end="")
+        self.console.print(
+            self._line("  [yellow]Shrinking:[/yellow] ", desc), end=""
+        )
 
     def end_property(self, outcome: Outcome) -> None:
         super().end_property(outcome)
@@ -663,7 +690,9 @@ class RichReporter(Reporter):
         )
         self.console.print(
             Panel(
-                f"{describe_failure(outcome)}\nReproduce with: {flags}",
+                self._verbatim(
+                    f"{describe_failure(outcome)}\nReproduce with: {flags}"
+                ),
                 title="[red]Failure[/red]",
                 title_align="left",
                 border_style="red",
@@ -674,7 +703,7 @@ class RichReporter(Reporter):
         if path is not None:
             self.console.print(
                 Panel(
-                    path,
+                    Text(path),
                     title="[red]Shrink path[/red]",
                     title_align="left",
                     border_style="red",
@@ -685,7 +714,7 @@ class RichReporter(Reporter):
 
     def recorded(self, desc: str, path: str) -> None:
         super().recorded(desc, path)
-        self.console.print(f"  [dim]Recorded in {path}[/dim]", highlight=False)
+        self.console.print(Text(f"  Recorded in {path}", style="dim"))
 
     def end_module(self) -> None:
         module = self._current_module()
@@ -711,7 +740,7 @@ class RichReporter(Reporter):
         for module in self.modules:
             style = "green" if module.success else "red"
             table.add_row(
-                module.name,
+                Text(module.name),
                 str(module.total),
                 str(module.passed),
                 str(module.failed),
