@@ -11,10 +11,12 @@ a release renames that heading to the version and date.
   `float_range` does. A NaN bound passed its order check unnoticed, and
   infinite bounds drew NaN. minigun-rs refuses them the same way.
 - The rich reporter prints the tests' own text as written. It read
-  markup in module names, descriptions, arguments, errors and recorded
-  paths, so a counterexample like `[nan]`, `[b'x']` or
-  `[datetime.date(2020, 1, 1)]` vanished from its panels, leaving
-  `xs =`, and a backslash before a bracket was dropped. Found while
+  markup and emoji codes in module names, descriptions, arguments,
+  errors, recorded paths, labels and changed files: a counterexample
+  like `[nan]`, `[b'x']` or `[datetime.date(2020, 1, 1)]` vanished from
+  its panels, leaving `xs =`; one like `'[/x]'` raised rich's
+  `MarkupError`; a backslash before a bracket was dropped; and
+  `'a:x:b'` showed an emoji. Colours are as before. Found while
   matching minigun-rs's rich report to this one.
 
 ## v7.2.0 (2026-12-04)

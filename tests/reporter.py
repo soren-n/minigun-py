@@ -229,11 +229,14 @@ _MARKUP = "[]/\\@#abz= "
 )
 @prop("the rich reporter shows the tests' text as written, markup and all")
 def _rich_verbatim(desc: str, module: str, value: str, seed: int) -> bool:
-    # Marked at both ends, so a count finds each place they are shown.
-    desc, module = f"~{desc}~", f"~{module}~"
+    # Marked at both ends, and apart from each other.
+    desc, module = f"~{desc}~", f"^{module}^"
     path = ({"s": value + "!"}, {"s": value})
     example = s.CounterExample({"s": value}, 0, shrinks=1, path=path)
-    outcome = Outcome(desc, False, False, 0.0, 1, 0, example, None)
+    label = f":ok:{value}"
+    outcome = Outcome(
+        desc, False, False, 0.0, 1, 0, example, None, labels={label: 1}
+    )
     text = _feed(
         r.RichReporter(seed, 1.0, verbose=True),
         [(module, [outcome])],
@@ -241,13 +244,18 @@ def _rich_verbatim(desc: str, module: str, value: str, seed: int) -> bool:
     )
     shown = f"s = {value!r}"
     return (
-        # The plan table, the progress line and the shrinking line.
-        text.count(desc) >= 3
-        # The module line and the summary table.
-        and text.count(module) >= 2
+        # Each place shows the text whole: the plan table, the progress
+        # and shrinking lines, the module line and the summary table.
+        f"│ {desc} " in text
+        and f"Running: {desc} counter example found" in text
+        and f"Shrinking: {desc} FAIL" in text
+        and f"Testing module: {module}\n" in text
+        and f"│ {module} " in text
         # The found panel, the failure panel and the shrink path.
-        and text.count(shown) >= 3
+        and text.count(shown) == 3
         and f"s = {value + '!'!r}" in text
+        # The label line, emoji codes and all.
+        and f"{label} (1)" in text
     )
 
 
@@ -613,7 +621,7 @@ def _reproduce_quoting(desc: str, module: str, seed: int) -> bool:
 @prop("every reporter says where a new counterexample was recorded")
 def _recorded(seed: int) -> bool:
     modules = [("m", [_failing(None)])]
-    # A path rich would take for markup, were it not escaped.
+    # A path rich would take for markup, were it printed as markup.
     path = f"regressions/[m{seed}]/m.json"
 
     def _text(reporter: r.Reporter) -> str:
@@ -642,13 +650,16 @@ def _recorded(seed: int) -> bool:
 
 _DESCS = ["p", "q", "r", "s"]
 
+#: Changed files, two named as rich would read markup or an emoji code.
+_FILES = {"a.py", "b:x:.txt", "c\\[d]/[e].py"}
+
 
 @context(
-    g.subset_of({"a.py", "b.txt", "c/d.py"}),
+    g.subset_of(_FILES),
     g.subset_of(set(_DESCS)),
     g.subset_of(set(_DESCS)),
     g.subset_of(set(_DESCS)),
-    g.subset_of({"a.py", "b.txt", "c/d.py"}),
+    g.subset_of(_FILES),
     g.int_range(0, 3),
 )
 @prop("the changes line counts what changes reach and why, verdict last")
@@ -689,6 +700,13 @@ def _changes_line(
         reporter.changes(changes, selection, considered)
         reporter.finish()
     quiet = buffer.getvalue().splitlines()
+    buffer = io.StringIO()
+    with contextlib.redirect_stdout(buffer):
+        rich = r.RichReporter(0, 1.0)
+        rich.start_run([], [])
+        rich.changes(changes, selection, considered)
+    # The rich line may wrap, but only at spaces, never in a file name.
+    shown = buffer.getvalue()
     return (
         lines[0].startswith(head)
         and ("without a footprint" in lines[0]) == bool(unrecorded)
@@ -700,6 +718,7 @@ def _changes_line(
             == "No property depends on: " + ", ".join(sorted(unattributed))
         )
         and quiet == [*lines, "Tests: PASS"]
+        and all(name in shown for name in unattributed)
     )
 
 

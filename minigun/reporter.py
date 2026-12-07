@@ -37,7 +37,6 @@ from typing import Any
 
 from rich import box
 from rich.console import Console
-from rich.markup import escape
 from rich.panel import Panel
 from rich.table import Table
 from rich.text import Text
@@ -558,11 +557,12 @@ class QuietReporter(Reporter):
 class RichReporter(Reporter):
     """Console output with tables and progress lines.
 
-    Rich reads markup in the strings it prints, so text from the tests
-    (module names, descriptions, arguments, errors, paths) is printed as
-    ``Text``: a value like ``[nan]`` or ``'[bold]'`` would otherwise be
-    taken for a tag and vanish, and a backslash before a bracket be
-    dropped.
+    Rich reads markup and emoji codes in the strings it prints, so text
+    from the tests (module names, descriptions, arguments, errors, paths,
+    labels, changed files) is printed as ``Text``, or with markup and
+    emoji off: a value like ``[nan]`` or ``'[bold]'`` would otherwise be
+    taken for a tag and vanish, ``'[/x]'`` raise an error, a backslash
+    before a bracket be dropped, and ``'a:x:b'`` show an emoji.
     """
 
     def __init__(
@@ -622,10 +622,7 @@ class RichReporter(Reporter):
         super().changes(
             changes, selection, considered, unimported, imported_every
         )
-        self.console.print(
-            f"[bold magenta]{escape(self.selected_by or '')}[/bold magenta]",
-            highlight=False,
-        )
+        self.console.print(Text(self.selected_by or "", style="bold magenta"))
 
     def start_module(self, name: str) -> None:
         super().start_module(name)
@@ -649,7 +646,7 @@ class RichReporter(Reporter):
         self.console.print(f" [red]{where}, shrinking[/red]")
         self.console.print(
             Panel(
-                self._verbatim(format_arguments(example.args)),
+                Text(format_arguments(example.args)),
                 title="[red]Found[/red]",
                 title_align="left",
                 border_style="red",
@@ -681,6 +678,7 @@ class RichReporter(Reporter):
                 style="dim",
                 highlight=False,
                 markup=False,
+                emoji=False,
                 soft_wrap=True,
             )
         if outcome.holds:
@@ -690,9 +688,7 @@ class RichReporter(Reporter):
         )
         self.console.print(
             Panel(
-                self._verbatim(
-                    f"{describe_failure(outcome)}\nReproduce with: {flags}"
-                ),
+                Text(f"{describe_failure(outcome)}\nReproduce with: {flags}"),
                 title="[red]Failure[/red]",
                 title_align="left",
                 border_style="red",
