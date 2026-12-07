@@ -19,6 +19,15 @@ a release renames that heading to the version and date.
   `'a:x:b'` showed an emoji. Colours are as before. Found while
   matching minigun-rs's rich report to this one.
 
+### Documentation
+
+- The tutorial gives both attempt caps: 10,000 in the runner, reached
+  at about 740 values, and 1000 under `check`, reached at about 90. It
+  said every domain over about 740 values gets the same number, which
+  holds for the runner only. The interval shrinker's description says
+  that moving an interval keeps its width, so its far end may move away
+  from zero.
+
 ## v7.2.0 (2026-12-04)
 
 ### Features

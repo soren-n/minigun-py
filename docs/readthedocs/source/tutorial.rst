@@ -409,7 +409,7 @@ Consider closed integer intervals, a type whose invariant :code:`lower <= upper`
    :start-after: # -- start: type --
    :end-before: # -- end: type --
 
-Two trimmers describe what a smaller interval is: narrower, and closer to zero. Both reuse the bundled integer shrinker for the numbers involved, so the alternatives come in the same most-aggressive-first order as for plain integers:
+Two trimmers describe what a smaller interval is: narrower, and closer to zero. Both reuse the bundled integer shrinker for the numbers involved, so the alternatives come in the same most-aggressive-first order as for plain integers. Moving an interval keeps its width, so its far end may move away from zero, even past the bound the generator drew within: a shrunk value need only keep the type's invariant and still fail the law:
 
 .. literalinclude:: ../../examples/custom_generator.py
    :language: python
@@ -468,7 +468,7 @@ A generator decides which values a single parameter takes. When a precondition r
 
 A rejected attempt counts as a discard, just like a draw a filtered generator rejected, and a shrunk counterexample always satisfies the precondition. A property most of whose attempts are discarded fails, so a precondition that is rarely met is reported rather than silently leaving the law untested.
 
-By default the number of attempts a property gets follows the size of its argument domain. A small finite domain gets enough attempts to draw each of its values with 99.9% confidence, so a property over a :code:`bool` makes 11 attempts and one over ten values 88, which sees every case without being told to; domains of more than about 740 values, and floats or any other unbounded domain, all get the same number. A property whose attempts are expensive, or which is statistical so that each attempt is a whole experiment, can say how many attempts it is worth:
+By default the number of attempts a property gets follows the size of its argument domain. A small finite domain gets enough attempts to draw each of its values with 99.9% confidence, so a property over a :code:`bool` makes 11 attempts and one over ten values 88, which sees every case without being told to. The number stops growing at a cap: in the runner, 10,000 attempts, reached by domains of more than about 740 values; under :code:`check`, which has no time budget to share, 1000, reached at about 90 values. Floats, and any other unbounded domain, get the cap. A property whose attempts are expensive, or which is statistical so that each attempt is a whole experiment, can say how many attempts it is worth:
 
 .. literalinclude:: ../../examples/preconditions.py
    :language: python
