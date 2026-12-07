@@ -3,6 +3,17 @@
 Entries are written by hand. Add changes under Unreleased as they land;
 a release renames that heading to the version and date.
 
+## Unreleased
+
+### Fixes
+
+- A run or `check` with regressions no longer draws a replayed
+  counterexample's attempt again under its own seed before deciding not
+  to record it. When that attempt was discarded under the current seed,
+  recording raised `RuntimeError` claiming the generators were not
+  deterministic. Found while porting the regressions files to
+  minigun-rs, which records only failures the run drew.
+
 ## v7.2.1 (2026-12-07)
 
 ### Fixes

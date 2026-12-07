@@ -654,6 +654,40 @@ def _check_records(seed: int) -> bool:
     )
 
 
+@prop("check replays a failure whose attempt this run's seed discards")
+def _check_replayed_discarded(seed: int) -> bool:
+    @context(g.filter(lambda x: x % 2 == 0, g.int_range(0, 1000)))
+    @prop("evens stay small")
+    def _law(x: int) -> bool:
+        return x < 500
+
+    resolved = sp.resolve(_law)
+    file = f.temporary_path() / "spec.json"
+    with contextlib.redirect_stdout(io.StringIO()):
+        first = check(_law, seed=seed, regressions=file)
+    entries = rg.load(file)
+    if first or len(entries) != 1:
+        return False
+    # A run seed whose own draw at the recorded attempt is discarded: the
+    # replayed failure must not be drawn again under it.
+    attempt = entries[0].attempt
+    run_seed = next(
+        candidate
+        for candidate in range(seed + 1, seed + 1000)
+        if sp.redraw(resolved, candidate, attempt).dissection is None
+    )
+    buffer = io.StringIO()
+    with contextlib.redirect_stdout(buffer):
+        second = check(_law, seed=run_seed, regressions=file)
+    text = buffer.getvalue()
+    return (
+        not second
+        and "replays a recorded failure" in text
+        and "RECORDED" not in text
+        and rg.load(file) == entries
+    )
+
+
 ###############################################################################
 # Every generator
 ###############################################################################
@@ -745,6 +779,7 @@ spec = conj(
     _records_drawn,
     _across_processes,
     _check_records,
+    _check_replayed_discarded,
     _replays_any,
     _path_any,
 )

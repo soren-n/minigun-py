@@ -185,7 +185,15 @@ class _Regressions:
         new one drawn by the run, and tell the reporter where."""
         path = self.files.get(outcome.desc)
         example = outcome.counter_example
-        if path is None or example is None:
+        # Only a failure the run drew itself is recorded; a replayed one's
+        # attempt belongs to another seed, so it is not drawn again here.
+        if (
+            path is None
+            or example is None
+            or outcome.holds
+            or outcome.negated
+            or example.seed is not None
+        ):
             return
         # The law may have changed the arguments it was given, so what the
         # attempt drew is drawn again.
