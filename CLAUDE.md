@@ -252,6 +252,8 @@ Minigun is a property-based testing library organized in layers:
   `load` validates strictly (`RegressionsError`), `record` dedupes by
   (property, seed, attempt) and writes through a temporary file,
   `check_properties` rejects entries naming properties a spec lacks,
+  `check_modules` (called by the CLI with every candidate module of
+  the test directory) rejects files of modules the runner lacks,
   `from_outcome` records only failures the run drew itself.
 - `stateful.py` - State machines: `machine(initial, *commands)`,
   `command(name, run, arguments, precondition, next_state,

@@ -3,6 +3,21 @@
 Entries are written by hand. Add changes under Unreleased as they land;
 a release renames that heading to the version and date.
 
+## Unreleased
+
+### Changes
+
+- A regressions directory holding the file of a module the test
+  directory does not hold, such as a module renamed or removed, fails
+  the run before any property runs, as an entry of an undefined
+  property already did: its counterexamples would otherwise never be
+  replayed again. Every module of the directory counts, imported or
+  not, so a regressions directory shared by test directories with
+  other modules now fails: give each its own.
+  `minigun.regressions.check_modules` is the check; `run` does not call
+  it, since it is given only the modules to run. minigun-rs makes the
+  same change.
+
 ## v7.2.2 (2026-12-07)
 
 ### Fixes

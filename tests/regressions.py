@@ -172,6 +172,41 @@ def _unknown(recorded: list[str], defined: list[str]) -> bool:
     return not unknown
 
 
+_MODULE_NAMES = g.one_of(["a", "b", "c", "d"])
+
+
+@context(
+    g.bounded_lists(0, 3, _MODULE_NAMES),
+    g.bounded_lists(0, 3, _MODULE_NAMES),
+    g.bounded_lists(0, 3, _MODULE_NAMES),
+)
+@prop("a directory holding the file of a module a runner lacks is an error")
+def _unknown_modules(
+    defined: list[str], files: list[str], others: list[str]
+) -> bool:
+    directory = f.temporary_path()
+    for name in files:
+        rg.module_file(directory, name).write_text("")
+    # Files that are not .json files of modules never count.
+    for name in others:
+        (directory / f"{name}.txt").write_text("")
+        (directory / f"{name}{name}.json").mkdir(exist_ok=True)
+    unknown = sorted(set(files) - set(defined))
+    try:
+        rg.check_modules(directory, defined)
+    except rg.RegressionsError as error:
+        names = ", ".join(f'"{name}.json"' for name in unknown)
+        return bool(unknown) and str(error) == (
+            f"The regressions directory {directory} holds the files of test "
+            f"modules the run does not define: {names}; rename or remove them"
+        )
+    if unknown:
+        return False
+    # A missing directory holds no module's file.
+    rg.check_modules(directory / "missing", [])
+    return True
+
+
 _KINDS = ["holds", "negated", "error", "replayed", "false", "exception"]
 
 
@@ -768,6 +803,7 @@ spec = conj(
     _missing,
     _malformed,
     _unknown,
+    _unknown_modules,
     _from_outcome,
     _replays,
     _replay_holds,

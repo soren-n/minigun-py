@@ -29,6 +29,7 @@ from __future__ import annotations
 
 import json
 import os
+import stat
 from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
@@ -47,6 +48,7 @@ __all__ = [
     "load",
     "record",
     "check_properties",
+    "check_modules",
     "from_outcome",
 ]
 
@@ -70,7 +72,8 @@ _TOP_KEYS = frozenset({"format", "version", "note", "regressions"})
 
 class RegressionsError(Exception):
     """A regressions file cannot be read, or records properties the
-    specification does not define."""
+    specification does not define, or a regressions directory holds the
+    file of a module the runner does not define."""
 
 
 @dataclass(frozen=True)
@@ -261,6 +264,56 @@ def check_properties(
             "properties the specification does not define: "
             + ", ".join(f'"{desc}"' for desc in unknown)
             + "; rename or remove their entries"
+        )
+
+
+def check_modules(directory: Path, modules: Iterable[str]) -> None:
+    """Check that every regressions file in a directory is the file of one
+    of a runner's test modules.
+
+    The file of a module that was renamed or removed would otherwise
+    never be read again, and the bugs it records would silently lose
+    their coverage. Every module counts, run or not; a directory shared
+    by runners with other modules fails, so give each its own. Only the
+    directory's ``.json`` files count, links followed, and a missing
+    directory has none.
+
+    :param directory: The regressions directory.
+    :param modules: The names of all the runner's test modules.
+
+    :raises RegressionsError: When the directory holds the file of another
+        module, naming the files, or cannot be read.
+    """
+    try:
+        paths = list(directory.iterdir())
+    except FileNotFoundError:
+        return
+    except OSError as error:
+        raise RegressionsError(
+            f"The regressions directory {directory} cannot be read: {error}"
+        ) from error
+    defined = set(modules)
+    unknown: list[str] = []
+    for path in paths:
+        if path.suffix != ".json":
+            continue
+        # Through a link, as the file would be read; an error is reported,
+        # not taken for something else.
+        try:
+            regular = stat.S_ISREG(path.stat().st_mode)
+        except OSError as error:
+            raise RegressionsError(
+                f"The regressions directory {directory} cannot be read: {error}"
+            ) from error
+        if regular and path.stem not in defined:
+            unknown.append(path.name)
+    unknown.sort()
+    if unknown:
+        raise RegressionsError(
+            f"The regressions directory {directory} holds the files of test "
+            "modules the run does not define: "
+            + ", ".join(f'"{name}"' for name in unknown)
+            + "; rename or remove them"
         )
 
 

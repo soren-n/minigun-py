@@ -554,6 +554,27 @@ def _regressions(seed: int) -> bool:
     )
 
 
+@prop("--regressions fails on the file of a module the directory lacks")
+def _regressions_modules(seed: int) -> bool:
+    directory = f.temporary_path()
+    kept = directory / "regressions"
+    (directory / "a.py").write_text(_named_module("alpha holds", 101))
+    (directory / "b.py").write_text(_named_module("beta holds", 101))
+    rg.record(kept / "b.json", rg.Regression("beta holds", 0, 0, {}, {}))
+    common = ["-t", "0.2", "-d", str(directory), "-r", str(kept)]
+    # A module not run still owns its file.
+    alone_code, alone = _main([*common, "-o", "quiet", "-m", "a"])
+    (kept / "c.json").write_text("")
+    gone_code, gone = _main([*common, "-o", "quiet", "-m", "a"])
+    return (
+        alone_code == 0
+        and gone_code == 1
+        and gone.strip()
+        == f"Error: The regressions directory {kept} holds the files of test "
+        'modules the run does not define: "c.json"; rename or remove them'
+    )
+
+
 _TRICKY_DESCS = [
     "beta fails",
     "it's 'quoted'",
@@ -1158,6 +1179,7 @@ spec = conj(
     _load,
     _parallel,
     _regressions,
+    _regressions_modules,
     _changed,
     _changed_errors,
     _reached,

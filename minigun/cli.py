@@ -27,7 +27,7 @@ from typing import Any
 from minigun import __version__, canonical, footprint
 from minigun import changes as ch
 from minigun.orchestrator import OutputMode, RunConfig, TestModule, run
-from minigun.regressions import RegressionsError
+from minigun.regressions import RegressionsError, check_modules
 from minigun.reporter import format_arguments
 from minigun.specify import (
     Prop,
@@ -388,8 +388,9 @@ def run_tests(
     :return: Whether every selected module's specification holds. Broken
         modules, unknown module names, selected modules without a
         specification, patterns matching no property, unresolvable
-        specifications, unreadable regressions files and entries naming
-        properties a module does not define, unreadable footprints files,
+        specifications, unreadable regressions files, entries naming
+        properties a module does not define and files of modules the
+        test directory does not hold, unreadable footprints files,
         changes without a footprints file and changes git cannot find are
         reported as errors and count as failure.
     """
@@ -466,6 +467,9 @@ def run_tests(
         for name, spec in specs.items()
     ]
     try:
+        if regressions is not None:
+            # Every module of the directory owns its file, imported or not.
+            check_modules(regressions, find_test_modules(test_dir))
         return run(config, test_modules)
     except (
         SpecificationError,
