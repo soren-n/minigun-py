@@ -406,8 +406,9 @@ class Allowance:
 
     :param max_attempts: The maximum number of attempts.
     :param deadline: A ``time.perf_counter`` instant after which no further
-        attempt starts once the law has been evaluated, or None. Attempts
-        continue past it until one is not discarded.
+        attempt starts once the law has been evaluated ``MINIMUM_ATTEMPTS``
+        times, or None. Attempts continue past it until that many
+        non-discarded evaluations have run, bounded by ``max_attempts``.
     :param shrink_deadline: A ``time.perf_counter`` instant after which no
         shrunk candidate of a counterexample is evaluated, or None.
     """

@@ -23,15 +23,15 @@ is a statement of what the property needs, such as the sample size of a
 statistical test, and a truncated run of it would pass without having
 tested what it claims. It still counts as one of the properties sharing
 the time, so the others leave it one share of room, but it has no deadline, and a run whose declared
-properties take longer than their share overruns its budget. The budget
-is held strictly for every other property.
+properties take longer than their share overruns its budget. Every other
+property stops at its share once it has reached ``MINIMUM_BASELINE``
+evaluations.
 
 Shrinking a counterexample may use what is left of the whole budget, not
 only the failing property's share: a counterexample is what a failing run
-is for, and the properties after it still make at least one evaluation
-each. No shrunk candidate is evaluated once the budget is spent, so a run
-that finds a failure ends within its budget plus one evaluation, or after
-its declared attempts when those overran.
+is for, and the properties after it still make at least ``MINIMUM_BASELINE``
+evaluations each (bounded by their attempt limit) so late properties are
+never starved. No shrunk candidate is evaluated once the budget is spent.
 """
 
 from __future__ import annotations
@@ -41,6 +41,7 @@ import time
 from dataclasses import dataclass
 
 from minigun.cardinality import Cardinality
+from minigun.search import MINIMUM_ATTEMPTS
 from minigun.specify import Allowance, Resolved
 
 __all__ = [
@@ -68,8 +69,9 @@ UNBOUNDED_LIMIT = 10000
 #: Baseline attempts for an unbounded domain when no time budget applies.
 UNBOUNDED_BASELINE = 1000
 
-#: Baseline attempts for a domain of at most one value.
-MINIMUM_BASELINE = 10
+#: Baseline attempts for a domain of at most one value, and the minimum
+#: evaluations a budgeted search runs past its deadline.
+MINIMUM_BASELINE = MINIMUM_ATTEMPTS
 
 #: Chance, at most, that the coverage count of a finite domain leaves some
 #: value undrawn.

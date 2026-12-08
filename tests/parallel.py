@@ -222,8 +222,8 @@ def _agrees(seed: int, jobs: int, shapes: list[Shape], at: int) -> bool:
     return observed == expected and _within_jobs(events, descs, jobs)
 
 
-# A deadline that has passed stops the attempts after the first evaluated
-# one, and a shrink deadline that has passed stops shrinking; deadlines
+# A deadline that has passed stops the attempts after the minimum attempt
+# floor, and a shrink deadline that has passed stops shrinking; deadlines
 # well in the future change nothing. All four combinations are checked on
 # every attempt, so a deadline misread in a worker shows up as a
 # difference in attempts or in the counterexample's minimality.

@@ -7,6 +7,11 @@ a release renames that heading to the version and date.
 
 ### Changes
 
+- A search cut short by its deadline now runs at least
+  ``MINIMUM_ATTEMPTS`` (``MINIMUM_BASELINE``, 10) non-discarded
+  evaluations (bounded by ``max_attempts``), instead of stopping after
+  1, so properties started late after a slow property or machine load
+  are not starved. minigun-rs makes the same change.
 - A regressions directory holding the file of a module the test
   directory does not hold, such as a module renamed or removed, fails
   the run before any property runs, as an entry of an undefined

@@ -223,7 +223,8 @@ Minigun is a property-based testing library organized in layers:
   time-sliced `TimeBudget`: no calibration; each property gets an equal
   share of the remaining time (per property, not per attempt, so
   expensive attempts over small domains are not starved), unspent time
-  flows on, and the budget is held strictly, except that a property
+  flows on, and every other property stops at its share once it has
+  reached `MINIMUM_BASELINE` (10) evaluations, except that a property
   declaring `attempts=n` always makes all n (no deadline; the run may
   overrun). Every allowance's `shrink_deadline` is the end of the run.
   With `workers` > 1 the budget is worker time: shares come out of
@@ -397,8 +398,9 @@ more than a cheap attempt.
 There is no calibration. `TimeBudget` hands each starting property an
 `Allowance` (attempt limit plus a deadline) from the time remaining;
 attempts continue past the deadline until the law has been evaluated
-once, so a property squeezed by the budget is never reported as untested
-because its only attempt was discarded. A property that declares its
+`MINIMUM_ATTEMPTS` (10) times (bounded by `max_attempts`), so a property
+squeezed by the budget or started late under load is not starved or
+reported as untested because its early attempts were discarded. A property that declares its
 attempts gets no deadline and makes all of them; it still counts as one
 of the properties sharing the time. The rich reporter shows a passing
 property's attempts against its limit when it stopped short, and counts

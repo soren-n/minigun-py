@@ -158,18 +158,37 @@ def _assume_shrinks(threshold: int, rng: random.Random) -> bool:
     )
 
 
-@prop("an expired deadline stops the search after one attempt")
+@prop("an expired deadline stops the search after the minimum attempt floor")
 def _deadline(rng: random.Random) -> bool:
     search = s.find_counter_example(
         rng, lambda x: True, {"x": g.ints()}, 100, deadline=time.perf_counter()
     )
-    return search.attempts == 1 and search.counter_example is None
+    return (
+        search.attempts == s.MINIMUM_ATTEMPTS and search.counter_example is None
+    )
+
+
+@context(g.int_range(0, s.MINIMUM_ATTEMPTS - 1), g.rngs())
+@prop("an attempt limit below the floor bounds a search past its deadline")
+def _deadline_small_limit(limit: int, rng: random.Random) -> bool:
+    search = s.find_counter_example(
+        rng,
+        lambda x: True,
+        {"x": g.ints()},
+        limit,
+        deadline=time.perf_counter(),
+    )
+    return (
+        search.attempts == limit
+        and search.evaluations == limit
+        and search.counter_example is None
+    )
 
 
 # The discard count comes from a generator other than the search's own, so
 # a mutated search cannot also choose it.
 @context(g.int_range(1, 50), g.rngs())
-@prop("an expired deadline lets the search run until the law is evaluated")
+@prop("an expired deadline lets the search run until the floor is evaluated")
 def _deadline_discards(discarded: int, rng: random.Random) -> bool:
     calls = 0
 
@@ -184,7 +203,7 @@ def _deadline_discards(discarded: int, rng: random.Random) -> bool:
         rng, _law, {"x": g.ints()}, 100, deadline=time.perf_counter()
     )
     return (
-        search.attempts == discarded + 1
+        search.attempts == discarded + s.MINIMUM_ATTEMPTS
         and search.discards == discarded
         and search.counter_example is None
     )
@@ -496,8 +515,9 @@ def _labels_deadline(discarded: int, rng: random.Random) -> bool:
         rng, _law, {"x": g.ints()}, 100, deadline=time.perf_counter()
     )
     return (
-        search.attempts == discarded + 1
-        and search.labels == {"drawn": 1, "tested": 1}
+        search.attempts == discarded + s.MINIMUM_ATTEMPTS
+        and search.labels
+        == {"drawn": s.MINIMUM_ATTEMPTS, "tested": s.MINIMUM_ATTEMPTS}
         and search.coverage == {"tested": 0.5}
     )
 
@@ -638,6 +658,7 @@ spec = conj(
     _assume_discards,
     _assume_shrinks,
     _deadline,
+    _deadline_small_limit,
     _deadline_discards,
     _deadline_limit,
     _shrink_deadline,

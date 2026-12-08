@@ -60,10 +60,15 @@ type Law = Callable[..., bool]
 #: Invoked with a counterexample as it is found, before it is shrunk.
 type OnFound = Callable[[CounterExample], None]
 
+#: Minimum non-discarded evaluations a search runs past its deadline,
+#: bounded by ``max_attempts``, so late properties are never starved.
+MINIMUM_ATTEMPTS = 10
+
 
 __all__ = [
     "Law",
     "OnFound",
+    "MINIMUM_ATTEMPTS",
     "Discard",
     "assume",
     "discard",
@@ -382,10 +387,10 @@ def find_counter_example(
     :param generators: Generators for the law's parameters by name.
     :param max_attempts: The maximum number of attempts.
     :param deadline: A ``time.perf_counter`` instant after which no further
-        attempt starts once the law has been evaluated, or None for no
-        deadline. Attempts continue past it until one is not discarded, so
-        a search cut short by the budget has still tested the law; the
-        attempt limit bounds them.
+        attempt starts once the law has been evaluated ``MINIMUM_ATTEMPTS``
+        times, or None for no deadline. Attempts continue past it until
+        that many non-discarded evaluations have run, so a property started
+        late in a run is never starved; the attempt limit bounds them.
     :param shrink_deadline: A ``time.perf_counter`` instant after which no
         shrunk candidate is evaluated, or None for no deadline.
     :param on_found: Invoked with the counterexample as found, before it
@@ -476,7 +481,7 @@ def _attempts(
     discards = 0
     for attempt in range(max_attempts):
         if (
-            attempt > discards
+            attempt - discards >= MINIMUM_ATTEMPTS
             and deadline is not None
             and time.perf_counter() >= deadline
         ):
