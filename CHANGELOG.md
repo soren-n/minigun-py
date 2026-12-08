@@ -3,13 +3,13 @@
 Entries are written by hand. Add changes under Unreleased as they land;
 a release renames that heading to the version and date.
 
-## Unreleased
+## v7.3.0 (2026-12-08)
 
 ### Changes
 
 - A search cut short by its deadline now runs at least
-  ``MINIMUM_ATTEMPTS`` (``MINIMUM_BASELINE``, 10) non-discarded
-  evaluations (bounded by ``max_attempts``), instead of stopping after
+  `MINIMUM_ATTEMPTS` (`MINIMUM_BASELINE`, 10) non-discarded
+  evaluations (bounded by `max_attempts`), instead of stopping after
   1, so properties started late after a slow property or machine load
   are not starved. minigun-rs makes the same change.
 - A regressions directory holding the file of a module the test
